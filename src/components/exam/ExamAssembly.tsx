@@ -173,7 +173,9 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
         // 2. Fetch Questions Bank
         let currentQuestions = questions;
         try {
-          const { data: cloudQs } = await supabase.from('question_bank').select('*, options:question_options(*)');
+          const { data: cloudQs } = await supabase
+            .from('question_bank')
+            .select('*, options:question_options(*), blueprint_item:blueprint_items(id, question_number, element, sub_element, competency, indicator, cognitive_level, blueprint_id, blueprint:blueprints(id, title, assessment_type, subject_id, level, phase))');
           if (cloudQs && cloudQs.length > 0 && isMounted) {
             const formatted = cloudQs.map((q: any) => ({
               ...q,
@@ -495,16 +497,28 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
       });
     }
 
-    // Match Grade if question has grade_class
-    const matchGrade = !q.grade_class || !newGrade || 
-      q.grade_class.toLowerCase().replace(/\s+/g, '') === newGrade.toLowerCase().replace(/\s+/g, '') ||
-      q.grade_class.toLowerCase().includes(newGrade.toLowerCase());
+    // Match Grade if question or parent blueprint has grade_class
+    const effGrade = q.grade_class || q.blueprint_item?.blueprint?.title || '';
+    const matchGrade = !newGrade || (
+      effGrade 
+        ? (effGrade.toLowerCase().replace(/\s+/g, '').includes(newGrade.toLowerCase().replace(/\s+/g, '')) || 
+           effGrade.toLowerCase().includes(newGrade.toLowerCase()))
+        : true
+    );
 
-    // Match Assessment Type if question has assessment_type
-    const qAsmt = q.assessment_type || q.blueprint_item?.assessment_type;
-    const matchAssessment = !qAsmt || !newAssessmentType || 
-      qAsmt.toString().toLowerCase().includes(newAssessmentType.toLowerCase()) ||
-      newAssessmentType.toLowerCase().includes(qAsmt.toString().toLowerCase());
+    // Match Assessment Type strictly from question or parent blueprint
+    const qAsmt = (
+      q.assessment_type || 
+      q.blueprint_item?.blueprint?.assessment_type || 
+      q.blueprint_item?.assessment_type
+    );
+    const matchAssessment = !newAssessmentType || (
+      qAsmt ? (
+        qAsmt.toString().toLowerCase().trim() === newAssessmentType.toLowerCase().trim() ||
+        qAsmt.toString().toLowerCase().includes(newAssessmentType.toLowerCase()) ||
+        newAssessmentType.toLowerCase().includes(qAsmt.toString().toLowerCase())
+      ) : false
+    );
 
     const isQuestionArchived = Boolean(
       q.blueprint_item?.blueprint?.title?.startsWith('[ARSIP]') ||
@@ -513,6 +527,10 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
     if (!includeArchivedQuestions && isQuestionArchived) return false;
 
     return matchLevel && matchPhase && matchSubject && matchGrade && matchAssessment;
+  }).sort((a, b) => {
+    const numA = a.blueprint_item?.question_number ?? 999;
+    const numB = b.blueprint_item?.question_number ?? 999;
+    return numA - numB;
   });
 
   // Step 1: Change Level -> strictly cascade Phase, Grade, Subject, Questions, Title
