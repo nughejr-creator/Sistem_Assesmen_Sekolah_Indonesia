@@ -13,6 +13,7 @@ import {
   DEFAULT_MASTER_NODE,
   isFailoverActive,
   setFailoverActive,
+  persistFailoverStatusToCloud,
   getFailoverReason,
   cloneMasterDataToBackupNode,
   syncBackupDataToMasterNode,
@@ -85,12 +86,13 @@ export const DatabaseClusterManager: React.FC<DatabaseClusterManagerProps> = ({ 
       if (confirm('KONFIRMASI PENGALIHAN DARURAT:\n\nApakah Anda yakin ingin mengalihkan seluruh koneksi web ke SERVER CADANGAN (xtgqdbqjokzkgzzagdly.supabase.co)?\n\nGunakan fitur ini saat Master Hub kehabisan kuota atau mengalami gangguan.')) {
         setFailoverActive(true, 'Pengalihan Manual oleh Super Admin');
         setFailoverActiveState(true);
+        await persistFailoverStatusToCloud(true, 'Pengalihan Manual oleh Super Admin');
       }
     } else {
       const doSync = confirm(
         'KEMBALIKAN SISTEM KE SERVER UTAMA (MASTER HUB):\n\n' +
-        'Apakah Anda ingin MENYELARASKAN data pekerjaan guru dari Server Cadangan kembali ke Master Hub terlebih dahulu?\n\n' +
-        '• Klik [OK] untuk MENYELARASKAN OTOMATIS (sangat direkomendasikan agar soal baru yang dibuat guru saat darurat tidak tertinggal).\n' +
+        'Apakah Anda ingin MENYELARASKAN data pekerjaan guru dan jawaban ujian siswa dari Server Cadangan kembali ke Master Hub terlebih dahulu?\n\n' +
+        '• Klik [OK] untuk MENYELARASKAN OTOMATIS (sangat direkomendasikan agar jawaban CBT siswa dan soal baru tidak tertinggal).\n' +
         '• Klik [Cancel] jika ingin beralih langsung tanpa sinkronisasi.'
       );
       if (doSync) {
@@ -107,6 +109,7 @@ export const DatabaseClusterManager: React.FC<DatabaseClusterManagerProps> = ({ 
       }
       setFailoverActive(false);
       setFailoverActiveState(false);
+      await persistFailoverStatusToCloud(false);
     }
   };
 

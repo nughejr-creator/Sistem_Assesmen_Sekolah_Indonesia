@@ -1,6 +1,9 @@
 import { createClient, SupabaseClient } from '@supabase/supabase-js';
-import { supabase as masterSupabase } from './supabase';
+import { primarySupabase, backupSupabase } from './supabase';
 import { School } from '../types/database';
+
+// Alias agar query ke tabel kluster tetap terarah langsung ke Master Hub
+const masterSupabase = primarySupabase;
 
 export interface DatabaseNode {
   id: string;
@@ -269,26 +272,24 @@ export const initClusterNodesFromCloud = async (): Promise<DatabaseNode[]> => {
     let data: any[] | null = null;
     let fetchError: any = null;
 
-    // 1. Coba baca dari Master Supabase
+    // 1. Coba baca dari Server Cadangan terlebih dahulu (Dedicated DR Hub yang kuotanya mandiri & otoritatif status failover)
     try {
-      const res = await masterSupabase.from('cluster_nodes').select('*');
-      data = res.data;
-      fetchError = res.error;
-    } catch (e) {
-      fetchError = e;
+      const bRes = await backupSupabase.from('cluster_nodes').select('*');
+      if (!bRes.error && bRes.data && bRes.data.length > 0) {
+        data = bRes.data;
+      }
+    } catch (be) {
+      console.warn('Gagal membaca cluster_nodes dari Server Cadangan:', be);
     }
 
-    // 2. Jika Master gagal (misal kuota habis/error), fallback baca dari Server Cadangan
-    if (fetchError || !data || data.length === 0) {
+    // 2. Jika Cadangan tidak merespons, baca dari Server Master (primarySupabase langsung)
+    if (!data || data.length === 0) {
       try {
-        const backupClient = getClientForNode(DEFAULT_BACKUP_NODE);
-        const bRes = await backupClient.from('cluster_nodes').select('*');
-        if (!bRes.error && bRes.data && bRes.data.length > 0) {
-          data = bRes.data;
-          fetchError = null;
-        }
-      } catch (be) {
-        console.warn('Gagal membaca cluster_nodes dari Server Cadangan:', be);
+        const res = await primarySupabase.from('cluster_nodes').select('*');
+        data = res.data;
+        fetchError = res.error;
+      } catch (e) {
+        fetchError = e;
       }
     }
 
