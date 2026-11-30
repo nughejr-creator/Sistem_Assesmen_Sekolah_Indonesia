@@ -48,6 +48,18 @@ export const App: React.FC = () => {
   // Load konfigurasi node kluster dari Cloud saat aplikasi dimuat pertama kali
   useEffect(() => {
     initClusterNodesFromCloud();
+
+    // Dengarkan perubahan konfigurasi kluster / status failover secara live dari Cloud
+    const channel = supabase
+      .channel('cluster_nodes_realtime_watch')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'cluster_nodes' }, () => {
+        initClusterNodesFromCloud();
+      })
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
   }, []);
 
   // Handle open login from Landing Page (Siswa CBT atau Petugas)

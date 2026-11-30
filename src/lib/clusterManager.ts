@@ -98,6 +98,47 @@ export const getFailoverReason = (): string => {
   }
 };
 
+export const persistFailoverStatusToCloud = async (active: boolean, reason?: string): Promise<boolean> => {
+  const payload = {
+    status: active ? 'active' : 'standby',
+    notes: active 
+      ? (reason || 'Pengalihan Manual oleh Super Admin') 
+      : 'Dedicated Standby Disaster Recovery Database (Auto-Failover jika Master habis kuota).',
+    updated_at: new Date().toISOString()
+  };
+
+  let success = false;
+
+  // 1. Simpan ke Server Cadangan terlebih dahulu (Dedicated DR Hub yang selalu aman & kuota terpisah)
+  try {
+    const backupClient = getClientForNode(DEFAULT_BACKUP_NODE);
+    const { error: bErr } = await backupClient
+      .from('cluster_nodes')
+      .update(payload)
+      .eq('id', 'node-backup-dr-01');
+    if (!bErr) {
+      success = true;
+    }
+  } catch (e) {
+    console.warn('[Failover Cloud Sync] Gagal update ke Server Cadangan:', e);
+  }
+
+  // 2. Simpan juga ke Server Master Pusat jika master masih online/memiliki kuota
+  try {
+    const { error: mErr } = await masterSupabase
+      .from('cluster_nodes')
+      .update(payload)
+      .eq('id', 'node-backup-dr-01');
+    if (!mErr) {
+      success = true;
+    }
+  } catch (e) {
+    console.warn('[Failover Cloud Sync] Gagal update ke Server Master:', e);
+  }
+
+  return success;
+};
+
 export const setFailoverActive = (active: boolean, reason?: string) => {
   try {
     localStorage.setItem(FAILOVER_STORAGE_KEY, active ? 'true' : 'false');
@@ -107,6 +148,9 @@ export const setFailoverActive = (active: boolean, reason?: string) => {
       localStorage.removeItem(FAILOVER_REASON_KEY);
     }
     window.dispatchEvent(new CustomEvent('sasi_cluster_failover_changed', { detail: { active, reason } }));
+
+    // Sinkronkan secara global ke Cloud Database (Cadangan & Master)
+    persistFailoverStatusToCloud(active, reason).catch(() => {});
   } catch (e) {
     console.error('Error setting failover status:', e);
   }
@@ -219,14 +263,36 @@ export const deleteClusterNode = async (nodeId: string): Promise<boolean> => {
   }
 };
 
-// Inisialisasi node kluster dari Cloud Supabase Master saat aplikasi dibuka
+// Inisialisasi node kluster dari Cloud Supabase (Master dengan fallback ke Cadangan) saat aplikasi dibuka
 export const initClusterNodesFromCloud = async (): Promise<DatabaseNode[]> => {
   try {
-    const { data, error } = await masterSupabase
-      .from('cluster_nodes')
-      .select('*');
+    let data: any[] | null = null;
+    let fetchError: any = null;
 
-    if (!error && data && data.length > 0) {
+    // 1. Coba baca dari Master Supabase
+    try {
+      const res = await masterSupabase.from('cluster_nodes').select('*');
+      data = res.data;
+      fetchError = res.error;
+    } catch (e) {
+      fetchError = e;
+    }
+
+    // 2. Jika Master gagal (misal kuota habis/error), fallback baca dari Server Cadangan
+    if (fetchError || !data || data.length === 0) {
+      try {
+        const backupClient = getClientForNode(DEFAULT_BACKUP_NODE);
+        const bRes = await backupClient.from('cluster_nodes').select('*');
+        if (!bRes.error && bRes.data && bRes.data.length > 0) {
+          data = bRes.data;
+          fetchError = null;
+        }
+      } catch (be) {
+        console.warn('Gagal membaca cluster_nodes dari Server Cadangan:', be);
+      }
+    }
+
+    if (!fetchError && data && data.length > 0) {
       const formattedNodes: DatabaseNode[] = data.map((d: any) => ({
         id: d.id,
         name: d.name,
@@ -246,6 +312,27 @@ export const initClusterNodesFromCloud = async (): Promise<DatabaseNode[]> => {
 
       // Cache ke localStorage
       localStorage.setItem(CLUSTER_STORAGE_KEY, JSON.stringify(formattedNodes));
+
+      // SINKRONISASI GLOBAL STATUS FAILOVER DARI CLOUD:
+      // Periksa apakah Server Cadangan (node-backup-dr-01) berstatus 'active' di database
+      const backupNodeData = formattedNodes.find(n => n.id === 'node-backup-dr-01');
+      if (backupNodeData) {
+        const isCloudFailoverActive = backupNodeData.status === 'active';
+        const currentLocal = isFailoverActive();
+
+        if (isCloudFailoverActive !== currentLocal) {
+          localStorage.setItem(FAILOVER_STORAGE_KEY, isCloudFailoverActive ? 'true' : 'false');
+          if (isCloudFailoverActive) {
+            localStorage.setItem(FAILOVER_REASON_KEY, backupNodeData.notes || 'Pengalihan Global Server Cadangan.');
+          } else {
+            localStorage.removeItem(FAILOVER_REASON_KEY);
+          }
+          window.dispatchEvent(new CustomEvent('sasi_cluster_failover_changed', { 
+            detail: { active: isCloudFailoverActive, reason: backupNodeData.notes } 
+          }));
+        }
+      }
+
       window.dispatchEvent(new Event('sasi_cluster_nodes_updated'));
       return formattedNodes;
     }
@@ -273,29 +360,33 @@ export const getClientForNode = (node: DatabaseNode): SupabaseClient => {
 
 // Cek dan tentukan node database mana yang bertanggung jawab untuk sekolah tertentu
 export const getNodeForSchool = (schoolId?: string | null): DatabaseNode => {
-  // JIKA FAILOVER DARURAT AKTIF: Langsung alihkan seluruh request ke Server Cadangan!
+  const nodes = getClusterNodes();
+
+  // 1. PRIORITAS UTAMA: Jika sekolah telah dipetakan ke server klaster shard yang aktif,
+  // TETAP gunakan shard node tersebut! Beban pengerjaan dan jawaban siswa tetap terpecah
+  // di kluster masing-masing tanpa membebani hub pusat.
+  if (schoolId) {
+    const matchedNode = nodes.find(n => 
+      !n.isMaster && 
+      n.id !== 'node-backup-dr-01' && 
+      n.isActive && 
+      Array.isArray(n.assignedSchoolIds) && 
+      n.assignedSchoolIds.includes(schoolId)
+    );
+
+    if (matchedNode) {
+      return matchedNode;
+    }
+  }
+
+  // 2. FALLBACK UNTUK SEKOLAH TANPA KLASTER KHUSUS (Hub Default):
+  // Jika Failover darurat aktif, alihkan ke Server Cadangan (Disaster Recovery Hub).
+  // Jika kondisi normal, dilayani oleh Master Hub.
   if (isFailoverActive()) {
     return getBackupNode();
   }
 
-  const nodes = getClusterNodes();
-  if (!schoolId) {
-    return nodes.find(n => n.isMaster) || DEFAULT_MASTER_NODE;
-  }
-
-  // Cari shard node yang aktif dan memetakan schoolId ini
-  const matchedNode = nodes.find(n => 
-    !n.isMaster && 
-    n.isActive && 
-    Array.isArray(n.assignedSchoolIds) && 
-    n.assignedSchoolIds.includes(schoolId)
-  );
-
-  if (matchedNode) {
-    return matchedNode;
-  }
-
-  // Fallback: Gunakan Master Node
+  // Fallback standar: Gunakan Master Node
   return nodes.find(n => n.isMaster) || DEFAULT_MASTER_NODE;
 };
 

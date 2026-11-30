@@ -16,6 +16,7 @@ import {
   getFailoverReason,
   cloneMasterDataToBackupNode,
   syncBackupDataToMasterNode,
+  initClusterNodesFromCloud,
   DEFAULT_BACKUP_NODE
 } from '../../lib/clusterManager';
 import { UserProfile, School } from '../../types/database';
@@ -68,6 +69,7 @@ export const DatabaseClusterManager: React.FC<DatabaseClusterManagerProps> = ({ 
   const [cloningStatus, setCloningStatus] = useState<{ isCloning: boolean; progressMsg?: string; result?: { success: boolean; totalCloned: number; error?: string } }>({ isCloning: false });
 
   useEffect(() => {
+    initClusterNodesFromCloud();
     const handleFailoverChange = () => {
       setFailoverActiveState(isFailoverActive());
       setFailoverReasonState(getFailoverReason());
