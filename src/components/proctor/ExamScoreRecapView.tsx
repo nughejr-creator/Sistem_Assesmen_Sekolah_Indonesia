@@ -256,15 +256,10 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
 
     fetchData();
 
-    // Polling setiap 60 detik dan jeda otomatis jika tab browser sedang tidak aktif/minimized
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetchData();
-    }, 60000);
-
+    // Catatan: Polling otomatis 60 detik telah dihapus untuk menghemat kuota egress Supabase.
+    // Pembaruan data dilakukan sesuai instruksi pengguna saat tombol "Segarkan" diklik.
     return () => {
       isMounted = false;
-      clearInterval(interval);
     };
   }, [school.id, manualRefreshCount]);
 

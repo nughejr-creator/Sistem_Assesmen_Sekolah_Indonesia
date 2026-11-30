@@ -48,6 +48,7 @@ import {
   Key,
   X,
   Wifi,
+  RefreshCw,
   ExternalLink
 } from 'lucide-react';
 
@@ -69,6 +70,8 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
   const [attempts, setAttempts] = useState<StudentAttempt[]>([]);
   const [questions, setQuestions] = useState<QuestionBankItem[]>([]);
   const [studentAnswers, setStudentAnswers] = useState<StudentAnswer[]>([]);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [manualRefreshCount, setManualRefreshCount] = useState(0);
 
   // Navigation: Soal aktif yang sedang diperiksa secara massal
   const [selectedQuestionIndex, setSelectedQuestionIndex] = useState(0);
@@ -99,6 +102,7 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
     let isMounted = true;
 
     const fetchTeacherData = async () => {
+      if (isMounted) setIsRefreshing(true);
       try {
         const validSchoolId = teacher.school_id ? toValidUUID(teacher.school_id) : null;
 
@@ -247,19 +251,19 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
         }
       } catch (err) {
         console.warn('Teacher data fetch warning:', err);
+      } finally {
+        if (isMounted) setIsRefreshing(false);
       }
     };
 
     fetchTeacherData();
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetchTeacherData();
-    }, 60000);
+
+    // Catatan: Polling otomatis 60 detik telah dihapus untuk menghemat kuota egress Supabase.
+    // Pembaruan data dilakukan saat guru mengklik tombol "Segarkan Data" manual.
     return () => {
       isMounted = false;
-      clearInterval(interval);
     };
-  }, [teacher.school_id]);
+  }, [teacher.school_id, manualRefreshCount]);
 
   // Filter Sesi Ujian yang berhak diakses guru sesuai aturan SD
   const allowedSessions = useMemo(() => {
@@ -751,29 +755,42 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
           </div>
         </div>
 
-        {/* Filter Sesi Ujian */}
-        <div className="flex items-center space-x-2 w-full md:w-auto shrink-0 justify-end">
-          <label className="text-xs font-bold text-slate-600 whitespace-nowrap">Sesi Ujian:</label>
-          <select
-            value={selectedSessionId}
-            disabled={effectiveSessions.length === 0}
-            onChange={(e) => {
-              const id = e.target.value;
-              setSelectedSessionId(id);
-              try { localStorage.setItem('sasi_teacher_session', id); } catch (err) {}
-            }}
-            className="w-full md:w-auto px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
+        {/* Kontrol Sesi Ujian & Segarkan Data */}
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto shrink-0 justify-end">
+          <button
+            type="button"
+            onClick={() => setManualRefreshCount(prev => prev + 1)}
+            disabled={isRefreshing}
+            className="px-3 py-1.5 bg-white hover:bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-700 flex items-center space-x-1.5 transition-colors shadow-xs disabled:opacity-60"
+            title="Segarkan data sesi, siswa, dan jawaban terbaru"
           >
-            {effectiveSessions.length === 0 ? (
-              <option value="">Belum Ada Sesi untuk {teacher.grade_class || 'Kelas Ini'}</option>
-            ) : (
-              effectiveSessions.map(s => (
-                <option key={s.id} value={s.id}>
-                  {s.session_name} ({s.package?.subject?.name || 'Umum'})
-                </option>
-              ))
-            )}
-          </select>
+            <RefreshCw className={`w-3.5 h-3.5 ${isRefreshing ? 'animate-spin text-amber-600' : 'text-slate-500'}`} />
+            <span>{isRefreshing ? 'Memuat...' : 'Segarkan Data'}</span>
+          </button>
+
+          <div className="flex items-center space-x-2">
+            <label className="text-xs font-bold text-slate-600 whitespace-nowrap">Sesi Ujian:</label>
+            <select
+              value={selectedSessionId}
+              disabled={effectiveSessions.length === 0}
+              onChange={(e) => {
+                const id = e.target.value;
+                setSelectedSessionId(id);
+                try { localStorage.setItem('sasi_teacher_session', id); } catch (err) {}
+              }}
+              className="w-full md:w-auto px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-amber-500/20 disabled:opacity-60"
+            >
+              {effectiveSessions.length === 0 ? (
+                <option value="">Belum Ada Sesi untuk {teacher.grade_class || 'Kelas Ini'}</option>
+              ) : (
+                effectiveSessions.map(s => (
+                  <option key={s.id} value={s.id}>
+                    {s.session_name} ({s.package?.subject?.name || 'Umum'})
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
         </div>
       </div>
 

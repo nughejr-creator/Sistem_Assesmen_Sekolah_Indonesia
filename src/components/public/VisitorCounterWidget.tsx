@@ -60,16 +60,8 @@ export const VisitorCounterWidget: React.FC<VisitorCounterWidgetProps> = ({
     };
     window.addEventListener('sasi_visitor_stats_updated', handleStatsUpdated);
 
-    // 3. Polling berkala ringan setiap 60 detik (Sangat hemat kuota, 0 beban WebSocket)
-    const interval = setInterval(() => {
-      fetchCloudVisitorMetrics()
-        .then(fresh => {
-          if (isMounted && fresh) setMetrics(fresh);
-        })
-        .catch(() => {});
-    }, 60000);
-
-    // 4. Perbarui data saat tab kembali dibuka / fokus
+    // 3. Catatan: Polling berkala 60 detik telah dihapus untuk menghemat kuota egress Supabase.
+    // Data pengunjung dimuat saat awal buka (mount) atau saat tab kembali dibuka / fokus.
     const handleWindowFocus = () => {
       fetchCloudVisitorMetrics()
         .then(fresh => {
@@ -83,7 +75,6 @@ export const VisitorCounterWidget: React.FC<VisitorCounterWidgetProps> = ({
       isMounted = false;
       window.removeEventListener('sasi_visitor_stats_updated', handleStatsUpdated);
       window.removeEventListener('focus', handleWindowFocus);
-      clearInterval(interval);
     };
   }, []);
 

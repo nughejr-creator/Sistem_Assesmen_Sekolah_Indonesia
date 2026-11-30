@@ -16,7 +16,8 @@ import {
   Sparkles, 
   Eye, 
   Award,
-  BookOpen
+  BookOpen,
+  RefreshCw
 } from 'lucide-react';
 
 interface TeacherSubjectLedgerViewProps {
@@ -47,10 +48,13 @@ export const TeacherSubjectLedgerView: React.FC<TeacherSubjectLedgerViewProps> =
 
   const [selectedStudentForReview, setSelectedStudentForReview] = useState<UserProfile | null>(null);
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+  const [manualRefreshCount, setManualRefreshCount] = useState(0);
 
   useEffect(() => {
     let isMounted = true;
     const fetchData = async () => {
+      if (isMounted) setIsRefreshing(true);
       try {
         const validSchoolId = teacher.school_id ? toValidUUID(teacher.school_id) : null;
 
@@ -145,19 +149,19 @@ export const TeacherSubjectLedgerView: React.FC<TeacherSubjectLedgerViewProps> =
         // question_bank TIDAK di-fetch di sini. Soal paket aktif dimuat secara terarah di useEffect loadSessionQuestions di bawah.
       } catch (e) {
         console.warn('Teacher ledger fetch error:', e);
+      } finally {
+        if (isMounted) setIsRefreshing(false);
       }
     };
 
     fetchData();
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetchData();
-    }, 60000);
+
+    // Catatan: Polling otomatis 60 detik telah dihapus untuk menghemat kuota egress Supabase.
+    // Data diperbarui saat guru mengklik tombol "Segarkan Data" manual.
     return () => {
       isMounted = false;
-      clearInterval(interval);
     };
-  }, [teacher.school_id]);
+  }, [teacher.school_id, manualRefreshCount]);
 
   // Filter Sesi & Siswa sesuai aturan kewenangan guru
   const allowedSessions = filterSessionsForTeacher(sessions, teacher);
@@ -386,6 +390,17 @@ export const TeacherSubjectLedgerView: React.FC<TeacherSubjectLedgerViewProps> =
         </div>
 
         <div className="flex items-center space-x-2.5">
+          <button
+            type="button"
+            onClick={() => setManualRefreshCount(prev => prev + 1)}
+            disabled={isRefreshing}
+            className="px-3.5 py-2 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-xs"
+            title="Segarkan data nilai dan sesi terbaru"
+          >
+            <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin text-amber-600' : 'text-slate-500'}`} />
+            <span>{isRefreshing ? 'Memuat...' : 'Segarkan Data'}</span>
+          </button>
+
           <button
             type="button"
             onClick={exportToExcelXLSX}
