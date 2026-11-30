@@ -823,6 +823,50 @@ FROM public.cluster_nodes;
 };
 
 /**
+ * Ambil seluruh baris dari sebuah tabel secara tuntas menggunakan paginasi range
+ * Mengatasi batasan default 1.000 baris PostgREST agar ribuan jawaban siswa tersalin utuh
+ */
+async function fetchAllRowsWithPagination(
+  client: SupabaseClient,
+  table: string,
+  onProgress?: (msg: string) => void
+): Promise<any[]> {
+  const allRows: any[] = [];
+  const pageSize = 1000;
+  let from = 0;
+  let hasMore = true;
+
+  while (hasMore) {
+    const to = from + pageSize - 1;
+    const { data, error } = await client
+      .from(table)
+      .select('*')
+      .range(from, to);
+
+    if (error) {
+      console.warn(`[Pagination Warning] Gagal membaca ${table} range ${from}-${to}:`, error.message);
+      break;
+    }
+
+    if (!data || data.length === 0) {
+      hasMore = false;
+    } else {
+      allRows.push(...data);
+      if (onProgress && allRows.length >= pageSize) {
+        onProgress(`Membaca ${table} (${allRows.length} data dimuat)...`);
+      }
+      if (data.length < pageSize) {
+        hasMore = false;
+      } else {
+        from += pageSize;
+      }
+    }
+  }
+
+  return allRows;
+}
+
+/**
  * Kloning seluruh data operasional dari Master Hub ke Server Cadangan (Disaster Recovery Hub)
  */
 export const cloneMasterDataToBackupNode = async (
@@ -854,11 +898,7 @@ export const cloneMasterDataToBackupNode = async (
   try {
     for (const table of tables) {
       if (onProgress) onProgress(`Mengambil ${table} dari Master...`);
-      const { data, error } = await masterSupabase.from(table).select('*');
-      if (error) {
-        console.warn(`[Clone Warning] Gagal membaca Master ${table}:`, error.message);
-        continue;
-      }
+      const data = await fetchAllRowsWithPagination(masterSupabase, table, onProgress);
       if (!data || data.length === 0) continue;
 
       if (onProgress) onProgress(`Menyalin ${data.length} ${table} ke Server Cadangan...`);
@@ -880,7 +920,7 @@ export const cloneMasterDataToBackupNode = async (
 
 /**
  * Sinkronisasi Balik (Failback Reconcile): Salin perubahan data baru dari Server Cadangan kembali ke Master Hub
- * Digunakan sebelum mengembalikan sistem dari mode Failover ke Mode Normal agar pekerjaan guru tidak tertinggal
+ * Digunakan sebelum mengembalikan sistem dari mode Failover ke Mode Normal agar pekerjaan guru & jawaban siswa tidak tertinggal
  */
 export const syncBackupDataToMasterNode = async (
   onProgress?: (message: string) => void
@@ -912,11 +952,7 @@ export const syncBackupDataToMasterNode = async (
   try {
     for (const table of tables) {
       if (onProgress) onProgress(`Membaca data ${table} dari Server Cadangan...`);
-      const { data, error } = await backupClient.from(table).select('*');
-      if (error) {
-        console.warn(`[Failback Sync Warning] Gagal membaca Backup ${table}:`, error.message);
-        continue;
-      }
+      const data = await fetchAllRowsWithPagination(backupClient, table, onProgress);
       if (!data || data.length === 0) continue;
 
       if (onProgress) onProgress(`Menyelaraskan ${data.length} ${table} ke Master Hub...`);

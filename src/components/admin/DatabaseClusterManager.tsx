@@ -41,6 +41,7 @@ import {
   Building2,
   X,
   FileCode,
+  DownloadCloud,
   Info
 } from 'lucide-react';
 
@@ -122,6 +123,25 @@ export const DatabaseClusterManager: React.FC<DatabaseClusterManagerProps> = ({ 
       alert(`✅ KLONING BERHASIL 100%!\n\nSebanyak ${res.totalCloned} data dari Master Hub (sekolah, akun guru/siswa, bank soal, kisi-kisi, dan paket ujian) telah berhasil disalin secara utuh ke Server Cadangan.`);
     } else {
       alert(`⚠️ Peringatan Kloning: ${res.error || 'Beberapa data gagal disalin'}`);
+    }
+    setTimeout(() => {
+      setCloningStatus(prev => ({ ...prev, result: undefined }));
+    }, 15000);
+  };
+
+  const handlePullBackupDataToMaster = async () => {
+    if (!confirm('TARIK DATA DARI SERVER CADANGAN KE MASTER HUB:\n\nApakah Anda ingin menyelaraskan seluruh data pengerjaan ujian siswa (termasuk nilai dan jawaban CBT), paket ujian, dan bank soal dari Server Cadangan kembali ke Master Hub?')) {
+      return;
+    }
+    setCloningStatus({ isCloning: true, progressMsg: 'Menghubungkan ke Server Cadangan...' });
+    const res = await syncBackupDataToMasterNode((msg) => {
+      setCloningStatus({ isCloning: true, progressMsg: msg });
+    });
+    setCloningStatus({ isCloning: false, result: { success: res.success, totalCloned: res.totalSynced, error: res.error } });
+    if (res.success) {
+      alert(`✅ SINKRONISASI SUKSES 100%!\n\nSebanyak ${res.totalSynced} data (termasuk jawaban siswa, nilai ujian, sesi, dan bank soal) telah berhasil diselaraskan ke Master Hub.`);
+    } else {
+      alert(`⚠️ Peringatan Sinkronisasi: ${res.error || 'Beberapa data gagal disalin'}`);
     }
     setTimeout(() => {
       setCloningStatus(prev => ({ ...prev, result: undefined }));
@@ -625,9 +645,20 @@ export const DatabaseClusterManager: React.FC<DatabaseClusterManagerProps> = ({ 
               onClick={handleRunFullClone}
               disabled={cloningStatus.isCloning}
               className="px-5 py-3 rounded-2xl bg-slate-800/90 hover:bg-slate-700 text-indigo-200 hover:text-white font-bold text-xs border border-indigo-500/30 hover:border-indigo-400 shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              title="Salin seluruh data sekolah, akun, bank soal, dan paket dari Master Hub ke Server Cadangan"
             >
               <Copy className="w-4 h-4 text-indigo-400" />
               <span>{cloningStatus.isCloning ? 'Menyalin...' : 'Kloning Data Master ke Cadangan'}</span>
+            </button>
+
+            <button
+              onClick={handlePullBackupDataToMaster}
+              disabled={cloningStatus.isCloning}
+              className="px-5 py-3 rounded-2xl bg-teal-900/60 hover:bg-teal-800/80 text-teal-200 hover:text-white font-bold text-xs border border-teal-500/40 hover:border-teal-400 shadow-sm transition-all flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+              title="Tarik seluruh jawaban siswa, nilai, dan paket dari Server Cadangan kembali ke Master Hub"
+            >
+              <DownloadCloud className="w-4 h-4 text-teal-300" />
+              <span>{cloningStatus.isCloning ? 'Menyelaraskan...' : 'Tarik Data Cadangan ke Master'}</span>
             </button>
           </div>
         </div>
