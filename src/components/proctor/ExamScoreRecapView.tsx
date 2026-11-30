@@ -175,7 +175,18 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
         if (validSchoolId) {
           sessionsQuery = sessionsQuery.eq('school_id', validSchoolId);
         }
-        const { data: cloudSessions } = await sessionsQuery;
+        let { data: cloudSessions, error: sessErr } = await sessionsQuery;
+        if (sessErr || !cloudSessions) {
+          let fallbackQuery = supabase
+            .from('exam_sessions')
+            .select('*, package:exam_packages(*)')
+            .order('created_at', { ascending: false });
+          if (validSchoolId) {
+            fallbackQuery = fallbackQuery.eq('school_id', validSchoolId);
+          }
+          const { data: fallbackSessions } = await fallbackQuery;
+          cloudSessions = fallbackSessions;
+        }
 
         if (cloudSessions && isMounted) {
           setSessions(cloudSessions as ExamSession[]);

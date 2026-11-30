@@ -224,10 +224,20 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
 
         // 5. Fetch Packages (Real from Supabase Cloud)
         try {
-          const { data: cloudPkgs } = await supabase
+          let { data: cloudPkgs, error: pkgErr } = await supabase
             .from('exam_packages')
             .select('*, subject:subjects(*)')
             .order('created_at', { ascending: false });
+
+          // Fallback jika foreign key relationship tidak terdaftar di skema PostgREST node cadangan
+          if (pkgErr || !cloudPkgs) {
+            const fallbackPkgs = await supabase
+              .from('exam_packages')
+              .select('*')
+              .order('created_at', { ascending: false });
+            cloudPkgs = fallbackPkgs.data;
+          }
+
           if (cloudPkgs && cloudPkgs.length > 0 && isMounted) {
             const cleanPkgs = (cloudPkgs as any[]).map((pkg: any) => {
               const matchedSub = currentSubs.find(s => s.id === pkg.subject_id) || pkg.subject;
@@ -245,12 +255,31 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
 
         // 6. Fetch Sessions (Real from Supabase Cloud)
         try {
-          const { data: cloudSessions } = await supabase
+          let { data: cloudSessions, error: sessErr } = await supabase
             .from('exam_sessions')
             .select('*, package:exam_packages(*, subject:subjects(*)), school:schools(*)')
             .order('created_at', { ascending: false });
+
+          // Fallback jika nested relationship exam_packages.subject bermasalah
+          if (sessErr || !cloudSessions) {
+            const fallbackSessions = await supabase
+              .from('exam_sessions')
+              .select('*, package:exam_packages(*), school:schools(*)')
+              .order('created_at', { ascending: false });
+            cloudSessions = fallbackSessions.data;
+          }
+
           if (cloudSessions && cloudSessions.length > 0 && isMounted) {
-            const cleanSessions = (cloudSessions as any[]).filter((s: any) => !s.id.startsWith('ses-'));
+            const cleanSessions = (cloudSessions as any[]).filter((s: any) => !s.id.startsWith('ses-')).map((sess: any) => {
+              if (sess.package && !sess.package.subject && sess.package.subject_id) {
+                const matchedSub = currentSubs.find(s => s.id === sess.package.subject_id);
+                return {
+                  ...sess,
+                  package: { ...sess.package, subject: matchedSub }
+                };
+              }
+              return sess;
+            });
             setSessions(cleanSessions);
             try {
               localStorage.setItem(SES_STORAGE_KEY, JSON.stringify(cleanSessions));

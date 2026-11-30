@@ -907,7 +907,15 @@ export const cloneMasterDataToBackupNode = async (
         const batch = data.slice(i, i + 50);
         const { error: upsertErr } = await backupClient.from(table).upsert(batch);
         if (upsertErr) {
-          console.warn(`[Clone Warning] Upsert ${table}:`, upsertErr.message);
+          console.warn(`[Clone Warning] Upsert batch ${table} gagal, mencoba per baris:`, upsertErr.message);
+          for (const item of batch) {
+            const { error: singleErr } = await backupClient.from(table).upsert(item);
+            if (!singleErr) {
+              totalRecords += 1;
+            } else {
+              console.warn(`[Clone Error] Item ${table} gagal:`, singleErr.message);
+            }
+          }
         } else {
           totalRecords += batch.length;
         }
@@ -961,7 +969,15 @@ export const syncBackupDataToMasterNode = async (
         const batch = data.slice(i, i + 50);
         const { error: upsertErr } = await masterSupabase.from(table).upsert(batch);
         if (upsertErr) {
-          console.warn(`[Failback Sync Warning] Upsert ${table} ke Master:`, upsertErr.message);
+          console.warn(`[Failback Sync Warning] Upsert batch ${table} gagal, mencoba per baris:`, upsertErr.message);
+          for (const item of batch) {
+            const { error: singleErr } = await masterSupabase.from(table).upsert(item);
+            if (!singleErr) {
+              totalRecords += 1;
+            } else {
+              console.warn(`[Failback Sync Error] Item ${table} gagal:`, singleErr.message);
+            }
+          }
         } else {
           totalRecords += batch.length;
         }
