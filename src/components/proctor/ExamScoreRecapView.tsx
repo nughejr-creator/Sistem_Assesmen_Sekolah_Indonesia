@@ -399,6 +399,8 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
     }
 
     sessions.forEach(sess => {
+      // Exclude Simulasi sessions from official multi-subject combined matrix
+      if (sess.package?.assessment_type === 'Simulasi') return;
       const s = extractSubjectFromSession(sess);
       if (!map.has(s.id)) {
         map.set(s.id, s);
@@ -461,6 +463,14 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
 
       // Hubungkan tiap attempt dengan kolom mapel yang sesuai
       studentAttempts.forEach(att => {
+        // Pada mode gabungan multi-mapel, isolasi sesi Simulasi agar tidak masuk ke rekap nilai rapor
+        if (isCombinedMode) {
+          const sess = sessions.find(s => s.id === att.session_id);
+          if (sess?.package?.assessment_type === 'Simulasi' || att.session?.package?.assessment_type === 'Simulasi') {
+            return;
+          }
+        }
+
         let subj = sessionIdToSubjectMap.get(att.session_id);
         if (!subj && att.session) {
           subj = extractSubjectFromSession(att.session);
@@ -863,9 +873,14 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
               className="w-full md:w-auto px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800 shadow-2xs"
             >
               <option value="all">⭐ REKAP NILAI GABUNGAN (Matriks Lengkap Seluruh Mapel)</option>
-              {sessions.map(s => (
-                <option key={s.id} value={s.id}>Per Sesi: {s.session_name}</option>
-              ))}
+              {sessions.map(s => {
+                const isSim = s.package?.assessment_type === 'Simulasi';
+                const isTka = s.package?.assessment_type === 'Try Out TKA';
+                const tag = isSim ? ' [SIMULASI]' : isTka ? ' [TRY OUT TKA]' : '';
+                return (
+                  <option key={s.id} value={s.id}>Per Sesi: {s.session_name}{tag}</option>
+                );
+              })}
             </select>
           </div>
 
@@ -972,6 +987,16 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
           </p>
         </div>
       </div>
+
+      {/* Banner Sesi Simulasi */}
+      {!isCombinedMode && activeSession?.package?.assessment_type === 'Simulasi' && (
+        <div className="bg-amber-50 border border-amber-300 rounded-2xl p-3.5 text-xs flex items-center space-x-3 text-amber-900 font-bold print:hidden shadow-xs">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+          <span>
+            Sesi ini adalah <strong>Simulasi Uji Coba Kesiapan CBT</strong>. Skor pengerjaan siswa diisolasi secara khusus untuk evaluasi kesiapan teknis sekolah dan secara otomatis <strong>TIDAK dimasukkan</strong> ke dalam Rekap Nilai Gabungan (Leger Multi-Mapel Utama).
+          </span>
+        </div>
+      )}
 
       {/* Tabel Leger Nilai (Matriks Multi-Mapel & Agregasi Kelas) */}
       <div className="bg-white rounded-2xl border-2 border-sky-300 shadow-xs overflow-x-auto print:border-none print:shadow-none print:rounded-none">

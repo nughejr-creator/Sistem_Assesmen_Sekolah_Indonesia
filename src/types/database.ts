@@ -1,7 +1,7 @@
 export type SchoolLevel = 'SD' | 'SMP';
 export type UserRole = 'super_admin' | 'assistant_admin' | 'proctor' | 'teacher' | 'student';
 export type Phase = 'A' | 'B' | 'C' | 'D';
-export type AssessmentType = 'Formatif' | 'PTS' | 'SAS' | 'SAT' | 'SAJ';
+export type AssessmentType = 'Formatif' | 'PTS' | 'SAS' | 'SAT' | 'SAJ' | 'Simulasi' | 'Try Out TKA';
 export type TaskType = 'TULIS' | 'RIVIU';
 export type WorkflowStatus = 'Dalam Penulisan' | 'Draft' | 'Menunggu Riviu' | 'Selesai';
 

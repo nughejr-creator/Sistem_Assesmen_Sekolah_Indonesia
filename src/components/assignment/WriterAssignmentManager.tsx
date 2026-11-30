@@ -254,7 +254,7 @@ export const WriterAssignmentManager: React.FC<WriterAssignmentManagerProps> = (
     'Bahasa Sunda'
   ];
 
-  const assessmentOptions: AssessmentType[] = ['Formatif', 'PTS', 'SAS', 'SAT', 'SAJ'];
+  const assessmentOptions: AssessmentType[] = ['Formatif', 'PTS', 'SAS', 'SAT', 'SAJ', 'Simulasi', 'Try Out TKA'];
 
   // Handle grade change to auto-update Phase and Level
   const handleGradeChange = (gradeVal: string) => {

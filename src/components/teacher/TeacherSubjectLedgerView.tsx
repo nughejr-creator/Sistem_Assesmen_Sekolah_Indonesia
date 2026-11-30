@@ -69,7 +69,10 @@ export const TeacherSubjectLedgerView: React.FC<TeacherSubjectLedgerViewProps> =
 
           setSelectedSessionId(prev => {
             if (prev && (prev === 'all' || scopedSessions.some(s => s.id === prev))) return prev;
-            const nonRemedial = scopedSessions.find(s => !s.session_name.toLowerCase().includes('remedial'));
+            const nonRemedial = scopedSessions.find(s => 
+              !s.session_name.toLowerCase().includes('remedial') &&
+              s.package?.assessment_type !== 'Simulasi'
+            );
             const chosen = nonRemedial ? nonRemedial.id : (scopedSessions[0]?.id || 'all');
             try { localStorage.setItem('sasi_teacher_session', chosen); } catch (e) {}
             return chosen;
@@ -216,9 +219,15 @@ export const TeacherSubjectLedgerView: React.FC<TeacherSubjectLedgerViewProps> =
   // Siswa binaan guru sesuai kelas
   const allowedStudents = filterStudentsForTeacher(students, teacher);
 
+  // Filter upaya pengerjaan resmi (kecualikan Simulasi dari rekap gabungan semua sesi)
+  const officialAttempts = attempts.filter(a => {
+    const s = sessions.find(sess => sess.id === a.session_id);
+    return s?.package?.assessment_type !== 'Simulasi';
+  });
+
   const scoreData = allowedStudents.map((st, idx) => {
     const att = (selectedSessionId === 'all' || !activeSession)
-      ? attempts.find(a => a.student_id === st.id)
+      ? officialAttempts.find(a => a.student_id === st.id)
       : sessionAttempts.find(a => a.student_id === st.id);
 
     const score = (att && att.final_score !== null && att.final_score !== undefined)
@@ -491,11 +500,16 @@ export const TeacherSubjectLedgerView: React.FC<TeacherSubjectLedgerViewProps> =
             }}
             className="px-3 py-1.5 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold text-slate-800"
           >
-            {effectiveSessions.map(s => (
-              <option key={s.id} value={s.id}>
-                {s.session_name} ({s.package?.subject?.name || 'Umum'})
-              </option>
-            ))}
+            {effectiveSessions.map(s => {
+              const isSimulasi = s.package?.assessment_type === 'Simulasi';
+              const isTka = s.package?.assessment_type === 'Try Out TKA';
+              const tag = isSimulasi ? ' [SIMULASI NON-RAPOR]' : isTka ? ' [TRY OUT TKA]' : '';
+              return (
+                <option key={s.id} value={s.id}>
+                  {s.session_name} ({s.package?.subject?.name || 'Umum'}){tag}
+                </option>
+              );
+            })}
             <option value="all">-- Rekap Gabungan Semua Sesi --</option>
           </select>
         </div>
@@ -523,6 +537,16 @@ export const TeacherSubjectLedgerView: React.FC<TeacherSubjectLedgerViewProps> =
           </div>
         </div>
       </div>
+
+      {/* Banner Khusus Simulasi */}
+      {activeSession?.package?.assessment_type === 'Simulasi' && (
+        <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-2xl flex items-center space-x-3 text-xs text-amber-900 font-bold shadow-xs print:hidden">
+          <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+          <span>
+            Mode Peninjauan Sesi: Ini adalah <strong>Simulasi Uji Coba Kesiapan CBT</strong>. Hasil nilai siswa pada sesi ini bersifat evaluasi teknis dan secara otomatis <strong>diisolasi (TIDAK dimasukkan)</strong> ke dalam Leger Nilai Rapor Resmi sekolah.
+          </span>
+        </div>
+      )}
 
       {/* Tabel Leger Nilai Mata Pelajaran */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-hidden print:border-none print:shadow-none print:rounded-none print:overflow-visible">

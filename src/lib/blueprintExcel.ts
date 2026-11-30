@@ -283,7 +283,7 @@ export const parseBlueprintFromExcel = (
         let extractedGrade = '';
         let extractedAsmt = '';
 
-        const VALID_ASSESSMENTS = ['Formatif', 'PTS', 'SAS', 'SAT', 'SAJ'];
+        const VALID_ASSESSMENTS = ['Formatif', 'PTS', 'SAS', 'SAT', 'SAJ', 'Simulasi', 'Try Out TKA'];
 
         for (let i = 0; i < Math.min(rawRows.length, 5); i++) {
           const rowText = (rawRows[i] || []).join(' ');
@@ -303,7 +303,7 @@ export const parseBlueprintFromExcel = (
           }
           if (!extractedAsmt) {
             // Cocokkan hanya enum asesmen resmi jika format "ASESMEN FORMATIF" dsb.
-            const bannerMatch = rowText.match(/ASESMEN\s+(Formatif|PTS|SAS|SAT|SAJ)\b/i);
+            const bannerMatch = rowText.match(/ASESMEN\s+(Formatif|PTS|SAS|SAT|SAJ|Simulasi|Try\s*Out\s*TKA)\b/i);
             if (bannerMatch) {
               const matchedValid = VALID_ASSESSMENTS.find(v => v.toLowerCase() === bannerMatch[1].toLowerCase());
               if (matchedValid) extractedAsmt = matchedValid;

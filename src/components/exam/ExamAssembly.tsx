@@ -303,6 +303,8 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
   const parseAssessmentType = (asmt?: string): AssessmentType => {
     if (!asmt) return 'Formatif';
     const aLower = asmt.toLowerCase();
+    if (aLower.includes('simulasi')) return 'Simulasi';
+    if (aLower.includes('try out') || aLower.includes('tryout') || aLower.includes('tka')) return 'Try Out TKA';
     if (aLower.includes('pts') || aLower.includes('tengah')) return 'PTS';
     if (aLower.includes('sas') || aLower.includes('akhir semester') || aLower.includes('semester')) return 'SAS';
     if (aLower.includes('sat') || aLower.includes('akhir tahun') || aLower.includes('tahun')) return 'SAT';
@@ -337,6 +339,8 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
       case 'SAS': return 'Sumatif Akhir Semester (SAS)';
       case 'SAT': return 'Sumatif Akhir Tahun (SAT)';
       case 'SAJ': return 'Sumatif Akhir Jenjang (SAJ)';
+      case 'Simulasi': return 'Simulasi Uji Coba Kesiapan';
+      case 'Try Out TKA': return 'Try Out TKA (Tes Kemampuan Akademik)';
       default: return type;
     }
   };
@@ -1973,6 +1977,8 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
                       case 'SAS': return 'bg-indigo-50 text-indigo-800 border-indigo-300';
                       case 'SAT': return 'bg-purple-50 text-purple-800 border-purple-300';
                       case 'SAJ': return 'bg-rose-50 text-rose-800 border-rose-300';
+                      case 'Simulasi': return 'bg-emerald-50 text-emerald-800 border-emerald-400 font-black';
+                      case 'Try Out TKA': return 'bg-violet-50 text-violet-800 border-violet-400 font-black';
                       default: return 'bg-slate-50 text-slate-700 border-slate-300';
                     }
                   };
@@ -2398,6 +2404,8 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
                       <option value="SAS">Sumatif Akhir Semester (SAS)</option>
                       <option value="SAT">Sumatif Akhir Tahun (SAT)</option>
                       <option value="SAJ">Sumatif Akhir Jenjang (SAJ)</option>
+                      <option value="Simulasi">Simulasi Uji Coba Kesiapan (Bebas Nilai Rapor)</option>
+                      <option value="Try Out TKA">Try Out TKA (Tes Kemampuan Akademik)</option>
                     </select>
                   )}
                 </div>

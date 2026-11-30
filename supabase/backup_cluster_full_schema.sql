@@ -22,7 +22,7 @@ DO $$ BEGIN
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN
-    CREATE TYPE assessment_type_enum AS ENUM ('Formatif', 'PTS', 'SAS', 'SAT', 'SAJ');
+    CREATE TYPE assessment_type_enum AS ENUM ('Formatif', 'PTS', 'SAS', 'SAT', 'SAJ', 'Simulasi', 'Try Out TKA');
 EXCEPTION WHEN duplicate_object THEN null; END $$;
 
 DO $$ BEGIN

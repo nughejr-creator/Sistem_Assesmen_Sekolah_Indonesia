@@ -9,6 +9,7 @@ import { TeacherSubjectLedgerView } from './TeacherSubjectLedgerView';
 import { BlueprintMatrix } from '../kisi-kisi/BlueprintMatrix';
 import { ExamAssembly } from '../exam/ExamAssembly';
 import { checkIsGuruKelas } from '../../lib/teacherScope';
+import { formatRevisionNotesForDisplay } from '../../lib/revisionThreadHelper';
 import { toValidUUID, fetchWriterAssignmentsFromCloud, deduplicateWriterAssignments } from '../../lib/syncHelper';
 import { supabase } from '../../lib/supabase';
 import { 

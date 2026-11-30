@@ -1509,12 +1509,28 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
                 <CheckCircle2 className="w-9 h-9" />
               </div>
 
-              <div>
-                <span className="px-3 py-0.5 rounded-full bg-emerald-50 text-emerald-800 text-[10px] font-black uppercase tracking-wider border border-emerald-200 inline-block mb-2">
-                  Pengumpulan Mandiri Berhasil
-                </span>
-                <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Asesmen Telah Selesai!</h2>
-              </div>
+              {activeSession?.package?.assessment_type === 'Simulasi' ? (
+                <div>
+                  <span className="px-3 py-0.5 rounded-full bg-teal-50 text-teal-800 text-[10px] font-black uppercase tracking-wider border border-teal-300 inline-block mb-2">
+                    Simulasi Kesiapan Teknis Selesai
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Simulasi Berhasil Diselesaikan!</h2>
+                </div>
+              ) : activeSession?.package?.assessment_type === 'Try Out TKA' ? (
+                <div>
+                  <span className="px-3 py-0.5 rounded-full bg-violet-50 text-violet-800 text-[10px] font-black uppercase tracking-wider border border-violet-300 inline-block mb-2">
+                    Try Out TKA Selesai
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Latihan TKA Berhasil Diselesaikan!</h2>
+                </div>
+              ) : (
+                <div>
+                  <span className="px-3 py-0.5 rounded-full bg-emerald-50 text-emerald-800 text-[10px] font-black uppercase tracking-wider border border-emerald-200 inline-block mb-2">
+                    Pengumpulan Mandiri Berhasil
+                  </span>
+                  <h2 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Asesmen Telah Selesai!</h2>
+                </div>
+              )}
 
               <p className="text-xs text-slate-600 leading-relaxed">
                 Selamat, <strong>{student.full_name}</strong>! Seluruh lembar jawaban Anda telah berhasil disimpan dan diserahkan secara resmi ke server asesmen.
@@ -1540,7 +1556,11 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
                     <span className="text-2xl font-black text-emerald-700">{examScore} / 100</span>
                   </div>
                   <p className="text-[10px] text-emerald-700/80 text-left">
-                    * Nilai telah tercatat permanen di database dan siap direkap oleh Guru & Proktor.
+                    {activeSession?.package?.assessment_type === 'Simulasi'
+                      ? '* Catatan: Ini adalah sesi simulasi kesiapan teknis sekolah. Nilai latihan ini TIDAK dimasukkan ke dalam buku nilai / rapor resmi.'
+                      : activeSession?.package?.assessment_type === 'Try Out TKA'
+                      ? '* Catatan: Hasil skor Try Out TKA tercatat sebagai bahan evaluasi diagnostik kompetensi akademik siswa.'
+                      : '* Nilai telah tercatat permanen di database dan siap direkap oleh Guru & Proktor.'}
                   </p>
                 </div>
               )}

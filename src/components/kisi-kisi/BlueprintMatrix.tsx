@@ -3030,7 +3030,9 @@ export const BlueprintMatrix: React.FC<BlueprintMatrixProps> = ({
                     { key: 'Sumatif', label: 'Sumatif (STS)' },
                     { key: 'SAS', label: 'SAS' },
                     { key: 'SAT', label: 'SAT' },
-                    { key: 'SAJ', label: 'SAJ' }
+                    { key: 'SAJ', label: 'SAJ' },
+                    { key: 'Simulasi', label: 'Simulasi' },
+                    { key: 'Try Out TKA', label: 'Try Out TKA' }
                   ].map(asmt => {
                     const isActive = headerAssessmentFilter === asmt.key;
                     return (
@@ -3622,6 +3624,8 @@ export const BlueprintMatrix: React.FC<BlueprintMatrixProps> = ({
                         <option value="Formatif">Asesmen Formatif/Harian</option>
                         <option value="SAT">Sumatif Akhir Tahun (SAT)</option>
                         <option value="SAJ">Ujian Sekolah (SAJ)</option>
+                        <option value="Simulasi">Simulasi Kesiapan CBT</option>
+                        <option value="Try Out TKA">Try Out TKA</option>
                       </select>
                     </div>
 
@@ -4033,6 +4037,8 @@ export const BlueprintMatrix: React.FC<BlueprintMatrixProps> = ({
                         { key: 'SAS', title: 'SAS', badge: 'Semester Ganjil', desc: 'Sumatif Akhir Semester Ganjil', color: 'border-emerald-200 hover:border-emerald-400 hover:bg-emerald-50/60' },
                         { key: 'SAT', title: 'SAT', badge: 'Semester Genap', desc: 'Sumatif Akhir Tahun / Kenaikan Kelas', color: 'border-purple-200 hover:border-purple-400 hover:bg-purple-50/60' },
                         { key: 'SAJ', title: 'SAJ', badge: 'Akhir Jenjang', desc: 'Sumatif Akhir Jenjang (Kelas 6 / 9)', color: 'border-rose-200 hover:border-rose-400 hover:bg-rose-50/60' },
+                        { key: 'Simulasi', title: 'Simulasi', badge: 'Uji Coba Teknis', desc: 'Uji Coba Kesiapan Sekolah & Bebas Nilai Rapor', color: 'border-teal-200 hover:border-teal-400 hover:bg-teal-50/60' },
+                        { key: 'Try Out TKA', title: 'Try Out TKA', badge: 'Latihan TKA', desc: 'Latihan Tes Kemampuan Akademik (Literasi/Numerasi)', color: 'border-violet-200 hover:border-violet-400 hover:bg-violet-50/60' },
                       ].map((asmt) => (
                         <button
                           key={asmt.key}
@@ -4598,6 +4604,8 @@ export const BlueprintMatrix: React.FC<BlueprintMatrixProps> = ({
                     <option value="SAS">SAS</option>
                     <option value="SAT">SAT</option>
                     <option value="SAJ">SAJ</option>
+                    <option value="Simulasi">Simulasi</option>
+                    <option value="Try Out TKA">Try Out TKA</option>
                   </select>
                 </>
               )}
@@ -5095,6 +5103,8 @@ export const BlueprintMatrix: React.FC<BlueprintMatrixProps> = ({
                     <option value="SAS">SAS</option>
                     <option value="SAT">SAT</option>
                     <option value="SAJ">SAJ</option>
+                    <option value="Simulasi">Simulasi</option>
+                    <option value="Try Out TKA">Try Out TKA</option>
                   </select>
                 )}
               </div>
@@ -5515,6 +5525,8 @@ export const BlueprintMatrix: React.FC<BlueprintMatrixProps> = ({
                     <option value="SAS">SAS (Sumatif Akhir Semester)</option>
                     <option value="SAT">SAT (Sumatif Akhir Tahun)</option>
                     <option value="SAJ">SAJ (Sumatif Akhir Jenjang)</option>
+                    <option value="Simulasi">Simulasi (Uji Coba Kesiapan)</option>
+                    <option value="Try Out TKA">Try Out TKA (Tes Kemampuan Akademik)</option>
                   </select>
                 </div>
 
@@ -5850,8 +5862,8 @@ export const BlueprintMatrix: React.FC<BlueprintMatrixProps> = ({
                   <label className="block text-slate-700 font-bold mb-1 text-[11px] uppercase tracking-wider">
                     Kategori Tes / Asesmen Target
                   </label>
-                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                    {['Formatif', 'Sumatif', 'SAS', 'SAT', 'SAJ'].map((asmt) => (
+                  <div className="grid grid-cols-2 sm:grid-cols-4 md:grid-cols-7 gap-2">
+                    {['Formatif', 'Sumatif', 'SAS', 'SAT', 'SAJ', 'Simulasi', 'Try Out TKA'].map((asmt) => (
                       <button
                         key={asmt}
                         type="button"
@@ -6968,6 +6980,8 @@ export const BlueprintMatrix: React.FC<BlueprintMatrixProps> = ({
                     <option value="SAS">SAS (Sumatif Akhir Semester)</option>
                     <option value="SAT">SAT (Sumatif Akhir Tahun)</option>
                     <option value="SAJ">SAJ (Sumatif Akhir Jenjang)</option>
+                    <option value="Simulasi">Simulasi (Uji Coba Kesiapan)</option>
+                    <option value="Try Out TKA">Try Out TKA (Tes Kemampuan Akademik)</option>
                   </select>
                 </div>
 
