@@ -1087,7 +1087,7 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
       handleForceComplete(payload);
     };
 
-    // 1. Pure WebSocket Broadcast Channel (Zero DB Query load, latensi super instan <100ms)
+    // 1. Pure WebSocket Broadcast Channel khusus ke node sekolah siswa (Zero beban ke Hub untuk sekolah Kluster)
     const shardBcChannel = clusterClient
       .channel(`cbt-broadcast-${activeAttemptId}`)
       .on('broadcast', { event: 'force-submit' }, (msg) => {
@@ -1095,32 +1095,9 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
       })
       .subscribe();
 
-    const masterBcChannel = supabase
-      .channel(`cbt-broadcast-${activeAttemptId}`)
-      .on('broadcast', { event: 'force-submit' }, (msg) => {
-        onForceReceived(msg.payload);
-      })
-      .subscribe();
-
-    // 2. Realtime Push Event dari Postgres Changes (Shard & Master dual-channel)
+    // 2. Realtime Push Event dari Postgres Changes pada node sekolah siswa
     const shardChannel = clusterClient
       .channel(`cbt-force-watch-${activeAttemptId}-shard`)
-      .on(
-        'postgres_changes',
-        {
-          event: 'UPDATE',
-          schema: 'public',
-          table: 'student_attempts',
-          filter: `id=eq.${toValidUUID(activeAttemptId)}`
-        },
-        (payload) => {
-          onForceReceived(payload.new);
-        }
-      )
-      .subscribe();
-
-    const masterChannel = supabase
-      .channel(`cbt-force-watch-${activeAttemptId}-master`)
       .on(
         'postgres_changes',
         {
@@ -1138,9 +1115,7 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
     return () => {
       isMounted = false;
       clusterClient.removeChannel(shardBcChannel);
-      supabase.removeChannel(masterBcChannel);
       clusterClient.removeChannel(shardChannel);
-      supabase.removeChannel(masterChannel);
     };
   }, [phase, activeAttemptId, student.school_id, handleForceComplete]);
 

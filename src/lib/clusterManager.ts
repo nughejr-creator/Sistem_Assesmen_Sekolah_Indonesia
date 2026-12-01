@@ -150,6 +150,16 @@ export const setFailoverActive = (active: boolean, reason?: string) => {
     } else if (!active) {
       localStorage.removeItem(FAILOVER_REASON_KEY);
     }
+
+    // Putus channel WebSocket lama pada node yang tidak lagi aktif agar tidak menggantung
+    try {
+      if (active) {
+        primarySupabase.removeAllChannels().catch(() => {});
+      } else {
+        backupSupabase.removeAllChannels().catch(() => {});
+      }
+    } catch {}
+
     window.dispatchEvent(new CustomEvent('sasi_cluster_failover_changed', { detail: { active, reason } }));
 
     // Sinkronkan secara global ke Cloud Database (Cadangan & Master)
@@ -325,12 +335,16 @@ export const initClusterNodesFromCloud = async (): Promise<DatabaseNode[]> => {
           localStorage.setItem(FAILOVER_STORAGE_KEY, isCloudFailoverActive ? 'true' : 'false');
           if (isCloudFailoverActive) {
             localStorage.setItem(FAILOVER_REASON_KEY, backupNodeData.notes || 'Pengalihan Global Server Cadangan.');
+            primarySupabase.removeAllChannels().catch(() => {});
           } else {
             localStorage.removeItem(FAILOVER_REASON_KEY);
+            backupSupabase.removeAllChannels().catch(() => {});
           }
           window.dispatchEvent(new CustomEvent('sasi_cluster_failover_changed', { 
             detail: { active: isCloudFailoverActive, reason: backupNodeData.notes } 
           }));
+        } else if (isCloudFailoverActive) {
+          primarySupabase.removeAllChannels().catch(() => {});
         }
       }
 
@@ -341,6 +355,26 @@ export const initClusterNodesFromCloud = async (): Promise<DatabaseNode[]> => {
     // Gunakan initial default
   }
   return getClusterNodes();
+};
+
+let clusterInitPromise: Promise<DatabaseNode[]> | null = null;
+let isClusterInitSettled = false;
+
+/**
+ * Pastikan konfigurasi node kluster & status failover sudah dimuat dari Cloud
+ * sebelum query / WebSocket pertama dijalankan (dengan batas timeout aman agar UI tidak tertahan).
+ */
+export const ensureClusterNodesReady = async (timeoutMs: number = 1500): Promise<void> => {
+  if (isClusterInitSettled) return;
+  if (!clusterInitPromise) {
+    clusterInitPromise = initClusterNodesFromCloud().finally(() => {
+      isClusterInitSettled = true;
+    });
+  }
+  await Promise.race([
+    clusterInitPromise,
+    new Promise<void>(resolve => setTimeout(resolve, timeoutMs))
+  ]);
 };
 
 // Cache klien Supabase per node agar tidak membuat koneksi berulang

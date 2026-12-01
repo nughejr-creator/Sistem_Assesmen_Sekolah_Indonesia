@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { UserProfile } from '../../types/database';
 import { MOCK_USERS } from '../../lib/mockData';
 import { supabase } from '../../lib/supabase';
-import { getClusterNodes, getClientForNode } from '../../lib/clusterManager';
+import { getClusterNodes, getClientForNode, ensureClusterNodesReady } from '../../lib/clusterManager';
 import { isPjokTeacher, isAgamaTeacher } from '../../lib/teacherScope';
 import { safeSupabaseDistributedUpdate, toValidUUID } from '../../lib/syncHelper';
 import { 
@@ -345,6 +345,7 @@ export const DualTabLoginGate: React.FC<DualTabLoginGateProps> = ({
 
     // 1. Prioritas Utama: Cek langsung ke database Supabase Cloud tabel user_profiles (Master Hub & Federated Clusters)
     try {
+      await ensureClusterNodesReady(1500);
       let cloudStudent: any = null;
       const { data: masterStudent, error: studentErr } = await supabase
         .from('user_profiles')
@@ -499,6 +500,7 @@ export const DualTabLoginGate: React.FC<DualTabLoginGateProps> = ({
 
     // 1. Prioritas Utama: Cek Realtime langsung ke Database Cloud Supabase tabel `user_profiles` (Master Hub & Federated Clusters)
     try {
+      await ensureClusterNodesReady(1500);
       let directCloudUser: any = null;
       const { data: masterOfficer, error: directErr } = await supabase
         .from('user_profiles')

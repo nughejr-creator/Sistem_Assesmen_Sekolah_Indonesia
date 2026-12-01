@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { UserProfile } from './types/database';
 import { MOCK_USERS } from './lib/mockData';
 import { supabase } from './lib/supabase';
-import { initClusterNodesFromCloud } from './lib/clusterManager';
+import { initClusterNodesFromCloud, ensureClusterNodesReady } from './lib/clusterManager';
 import { DualTabLoginGate } from './components/auth/DualTabLoginGate';
 import { NetworkStatusIndicator } from './components/common/NetworkStatusIndicator';
 import { ProctorPortalLayout } from './components/proctor/ProctorPortalLayout';
@@ -46,21 +46,33 @@ export const App: React.FC = () => {
   const [initialExamToken, setInitialExamToken] = useState<string>('');
 
   // Load konfigurasi node kluster dari Cloud saat aplikasi dimuat pertama kali
+  // Hanya buka channel realtime cluster_nodes untuk Super Admin setelah status failover siap
+  // agar ratusan siswa/proktor tidak membuka koneksi WebSocket ke Hub secara sia-sia
   useEffect(() => {
-    initClusterNodesFromCloud();
+    let isMounted = true;
+    let activeChannel: any = null;
 
-    // Dengarkan perubahan konfigurasi kluster / status failover secara live dari Cloud
-    const channel = supabase
-      .channel('cluster_nodes_realtime_watch')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'cluster_nodes' }, () => {
-        initClusterNodesFromCloud();
-      })
-      .subscribe();
+    const setupClusterWatch = async () => {
+      await ensureClusterNodesReady(1500);
+      if (!isMounted || currentUser?.role !== 'super_admin') return;
+
+      activeChannel = supabase
+        .channel('cluster_nodes_realtime_watch')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'cluster_nodes' }, () => {
+          initClusterNodesFromCloud();
+        })
+        .subscribe();
+    };
+
+    setupClusterWatch();
 
     return () => {
-      supabase.removeChannel(channel);
+      isMounted = false;
+      if (activeChannel) {
+        supabase.removeChannel(activeChannel);
+      }
     };
-  }, []);
+  }, [currentUser?.role]);
 
   // Handle open login from Landing Page (Siswa CBT atau Petugas)
   const handleOpenLogin = (tab: 'student' | 'officer', quickToken?: string) => {

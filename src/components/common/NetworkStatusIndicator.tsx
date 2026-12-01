@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Wifi, WifiOff, Database, Check } from 'lucide-react';
 import { isLiveSupabase, supabase } from '../../lib/supabase';
+import { ensureClusterNodesReady } from '../../lib/clusterManager';
 
 export const NetworkStatusIndicator: React.FC = () => {
   const [isOnline, setIsOnline] = useState<boolean>(navigator.onLine);
@@ -24,10 +25,11 @@ export const NetworkStatusIndicator: React.FC = () => {
     window.addEventListener('online', handleOnline);
     window.addEventListener('offline', handleOffline);
 
-    // Real heartbeat check to Supabase
+    // Real heartbeat check to Supabase (setelah status failover kluster siap)
     const checkDb = async () => {
       setDbStatus('checking');
       try {
+        await ensureClusterNodesReady(1500);
         const { error } = await supabase.from('schools').select('id').limit(1);
         if (error) {
           setDbStatus('error');
