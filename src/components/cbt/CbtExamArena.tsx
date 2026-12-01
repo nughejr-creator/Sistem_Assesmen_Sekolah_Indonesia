@@ -182,6 +182,7 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
   const [isTerminatedByProctor, setIsTerminatedByProctor] = useState(false);
   const isSelfSubmittingRef = React.useRef(false);
   const [isOffline, setIsOffline] = useState<boolean>(typeof navigator !== 'undefined' ? !navigator.onLine : false);
+  const [recoveredBannerMsg, setRecoveredBannerMsg] = useState<string | null>(null);
 
   useEffect(() => {
     const handleOnline = () => setIsOffline(false);
@@ -200,6 +201,137 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
       ? toValidUUID(student.school_id) 
       : (activeSession?.school_id ? toValidUUID(activeSession.school_id) : '1e6e1bbb-05cb-49a8-8ab0-e166336c9222');
   }, [student.school_id, activeSession?.school_id]);
+
+  // Auto-Recovery Jawaban Lokal: Jika siswa pernah klik Selesai di perangkat ini namun gagal masuk ke cloud
+  // (database masih status 'working' / 0 jawaban), otomatis sinkronkan ulang ke server saat siswa membuka portal
+  useEffect(() => {
+    let isMounted = true;
+    const recoverPendingSubmittedBackups = async () => {
+      try {
+        if (typeof window === 'undefined' || !window.localStorage || !student?.id) return;
+        const prefix = `sasi_cbt_submitted_backup_${student.id}_`;
+        const backupKeys: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k && k.startsWith(prefix)) backupKeys.push(k);
+        }
+        if (backupKeys.length === 0) return;
+
+        await initClusterNodesFromCloud().catch(() => {});
+        const studentUuid = toValidUUID(student.id);
+        const targetClient = getSupabaseClientForSchool(schoolIdResolved);
+
+        for (const bKey of backupKeys) {
+          try {
+            const raw = localStorage.getItem(bKey);
+            if (!raw) continue;
+            const backup = JSON.parse(raw);
+            if (!backup?.attemptId || !backup?.answers) continue;
+
+            const attIdUuid = toValidUUID(backup.attemptId);
+            // Cek status attempt di target node atau Hub
+            const checkClients = Array.from(new Set([targetClient, primarySupabase, backupSupabase]));
+            let cloudRow: any = null;
+            for (const cl of checkClients) {
+              const { data } = await cl
+                .from('student_attempts')
+                .select('*')
+                .eq('id', attIdUuid)
+                .maybeSingle();
+              if (data) {
+                if (data.status === 'completed' && (data.answered_count || 0) > 0) {
+                  cloudRow = data;
+                  break;
+                }
+                if (!cloudRow) cloudRow = data;
+              }
+            }
+
+            // Jika cloud tidak punya record completed yang valid, lakukan pemulihan otomatis
+            const needsRecovery = !cloudRow || cloudRow.status !== 'completed' || (cloudRow.answered_count || 0) === 0;
+            if (!needsRecovery) continue;
+
+            // Ambil scoreMap dari graded cache jika tersedia
+            const scoreMap: Record<string, number> = { ...(backup.scoreMap || {}) };
+            try {
+              const gradedRaw = localStorage.getItem(`sasi_cbt_graded_${student.id}_${backup.attemptId}`);
+              if (gradedRaw) {
+                const graded = JSON.parse(gradedRaw);
+                if (Array.isArray(graded?.details)) {
+                  graded.details.forEach((d: any) => {
+                    if (d?.question_id && typeof d.itemScore === 'number') {
+                      scoreMap[d.question_id] = d.itemScore;
+                    }
+                  });
+                }
+              }
+            } catch (e) {}
+
+            const answerVals = Object.values(backup.answers || {}) as any[];
+            const answerPayloads = answerVals
+              .filter(a => a && a.question_id)
+              .map(a => ({
+                id: toValidUUID(a.id || generateValidUUID()),
+                attempt_id: attIdUuid,
+                question_id: toValidUUID(a.question_id),
+                selected_option_ids: a.selected_option_ids || [],
+                answer_text: a.answer_text || null,
+                is_doubtful: Boolean(a.is_doubtful),
+                score_obtained: scoreMap[a.question_id] ?? a.score_obtained ?? 0
+              }));
+
+            if (answerPayloads.length > 0) {
+              await safeSupabaseUpsert('student_answers', answerPayloads, schoolIdResolved);
+            }
+
+            let sessionUuid = backup.sessionId
+              ? toValidUUID(backup.sessionId)
+              : (cloudRow?.session_id || null);
+            let fallbackTotalQ = cloudRow?.total_questions;
+
+            if (!sessionUuid) {
+              for (const cl of checkClients) {
+                const { data: workingRows } = await cl
+                  .from('student_attempts')
+                  .select('id, session_id, total_questions')
+                  .eq('student_id', studentUuid)
+                  .order('started_at', { ascending: false })
+                  .limit(1);
+                if (workingRows && workingRows.length > 0 && workingRows[0]?.session_id) {
+                  sessionUuid = workingRows[0].session_id;
+                  fallbackTotalQ = fallbackTotalQ || workingRows[0].total_questions;
+                  break;
+                }
+              }
+            }
+
+            if (sessionUuid) {
+              const attPayload = {
+                id: attIdUuid,
+                student_id: studentUuid,
+                session_id: sessionUuid,
+                school_id: schoolIdResolved,
+                status: 'completed',
+                submitted_at: backup.submittedAt || new Date().toISOString(),
+                final_score: backup.finalScore ?? 0,
+                answered_count: backup.answeredCount ?? answerPayloads.length,
+                total_questions: backup.totalQuestions ?? fallbackTotalQ ?? Math.max(15, answerPayloads.length)
+              };
+              const upRes = await safeSupabaseUpsert('student_attempts', attPayload, schoolIdResolved);
+              if (upRes.success && isMounted) {
+                setRecoveredBannerMsg(
+                  `Pemulihan Otomatis Berhasil: Jawaban ujian Anda sebelumnya (${attPayload.answered_count} soal, Skor: ${attPayload.final_score}) telah berhasil disinkronkan ulang ke server.`
+                );
+              }
+            }
+          } catch (itemErr) {}
+        }
+      } catch (e) {}
+    };
+
+    recoverPendingSubmittedBackups();
+    return () => { isMounted = false; };
+  }, [student.id, schoolIdResolved]);
 
   // Exam Questions & State - Murni kosong di awal (Hanya dimuat saat paket sesi tervalidasi secara resmi!)
   const [questions, setQuestions] = useState<QuestionBankItem[]>([]);
@@ -1143,19 +1275,25 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         }
       }
 
-      // 1. Batch upsert seluruh butir jawaban siswa ke Shard Klaster dalam 1 payload (cepat & atomik)
-      if (answerRecordsToUpsert.length > 0) {
-        try {
-          await safeSupabaseUpsert('student_answers', answerRecordsToUpsert, schoolIdResolved);
-        } catch (ansErr) {
-          console.warn('[CBT] Batch student_answers upsert warning:', ansErr);
-        }
-      }
-
       const calculatedScore = totalWeight > 0 ? Math.round((earnedScore / totalWeight) * 100) : 80;
       setExamScore(calculatedScore);
 
-      // Simpan cache detail evaluasi per siswa untuk akses instan Guru/Proktor
+      const finalAnsweredCount = questions.filter(q => {
+        const a = answers[q.id];
+        return a && (
+          (a.selected_option_ids && a.selected_option_ids.length > 0) || 
+          (a.answer_text && a.answer_text.trim().length > 0)
+        );
+      }).length;
+
+      const scoreMap: Record<string, number> = {};
+      gradedDetailList.forEach(d => {
+        if (d?.question_id && typeof d.itemScore === 'number') {
+          scoreMap[d.question_id] = d.itemScore;
+        }
+      });
+
+      // Cadangkan terlebih dahulu ke localStorage sebelum request jaringan agar selalu aman untuk pemulihan otomatis
       try {
         localStorage.setItem(`sasi_cbt_graded_${student.id}_${activeAttemptId}`, JSON.stringify({
           attemptId: activeAttemptId,
@@ -1165,15 +1303,24 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
           earnedScore,
           details: gradedDetailList
         }));
+        localStorage.setItem(`sasi_cbt_submitted_backup_${student.id}_${activeAttemptId}`, JSON.stringify({
+          attemptId: activeAttemptId,
+          sessionId: activeSession?.id,
+          submittedAt: new Date().toISOString(),
+          finalScore: calculatedScore,
+          answeredCount: finalAnsweredCount,
+          totalQuestions: questions.length,
+          scoreMap,
+          answers
+        }));
       } catch (e) {}
 
-      const finalAnsweredCount = questions.filter(q => {
-        const a = answers[q.id];
-        return a && (
-          (a.selected_option_ids && a.selected_option_ids.length > 0) || 
-          (a.answer_text && a.answer_text.trim().length > 0)
-        );
-      }).length;
+      // 1. Batch upsert seluruh butir jawaban siswa ke target node (dan verifikasi hasilnya!)
+      let answersSavedToCloud = answerRecordsToUpsert.length === 0;
+      if (answerRecordsToUpsert.length > 0) {
+        const ansRes = await safeSupabaseUpsert('student_answers', answerRecordsToUpsert, schoolIdResolved);
+        answersSavedToCloud = ansRes.success;
+      }
 
       const attemptPayload = {
         id: toValidUUID(activeAttemptId),
@@ -1187,29 +1334,67 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         total_questions: questions.length
       };
 
-      // 2. Simpan status selesai ke target (Shard Kluster) dengan resolusi konflik unik otomatis
+      // 2. Simpan status selesai ke target (Shard Kluster / Hub Aktif) dengan resolusi konflik unik otomatis
       const finishRes = await safeSupabaseUpsert('student_attempts', attemptPayload, schoolIdResolved);
+      let attemptSavedToCloud = finishRes.success;
       const finalResolvedAttemptId = finishRes.resolvedId || attemptPayload.id;
       const mirrorPayload = { ...attemptPayload, id: finalResolvedAttemptId };
 
-      // 3. Dual-write protektif: Simpan juga ke Hub aktif (Master/Backup) agar proktor & rekap selalu sinkron
       const clusterClient = getSupabaseClientForSchool(schoolIdResolved);
+
+      // Helper upsert attempt dengan penanganan konflik unik (session_id, student_id)
+      const upsertAttemptWithConflictSafe = async (client: any, payload: any) => {
+        const { error: uErr } = await client.from('student_attempts').upsert(payload);
+        if (!uErr) return true;
+        if (uErr.code === '23505' || /duplicate|uq_session_student|unique/i.test(uErr.message || '')) {
+          const { error: updErr } = await client
+            .from('student_attempts')
+            .update({
+              status: 'completed',
+              submitted_at: payload.submitted_at,
+              final_score: payload.final_score,
+              answered_count: payload.answered_count,
+              total_questions: payload.total_questions
+            })
+            .eq('student_id', payload.student_id)
+            .eq('session_id', payload.session_id);
+          return !updErr;
+        }
+        return false;
+      };
+
+      // 3. Jika gagal kirim jawaban/attempt ke target utama, coba fallback ke Hub cadangan/utama secara otomatis
+      if (!answersSavedToCloud || !attemptSavedToCloud) {
+        const fallbackHub = isFailoverActive() ? primarySupabase : backupSupabase;
+        const retryTargets = Array.from(new Set([backupSupabase, primarySupabase, fallbackHub]))
+          .filter(cl => cl !== clusterClient);
+
+        for (const retryClient of retryTargets) {
+          try {
+            if (!answersSavedToCloud && answerRecordsToUpsert.length > 0) {
+              const adjustedAnswers = answerRecordsToUpsert.map(a => ({ ...a, attempt_id: finalResolvedAttemptId }));
+              const { error: rAnsErr } = await retryClient.from('student_answers').upsert(adjustedAnswers);
+              if (!rAnsErr) answersSavedToCloud = true;
+            }
+            if (!attemptSavedToCloud) {
+              const okAtt = await upsertAttemptWithConflictSafe(retryClient, mirrorPayload);
+              if (okAtt) attemptSavedToCloud = true;
+            }
+            if (answersSavedToCloud && attemptSavedToCloud) break;
+          } catch (retryEx) {}
+        }
+      }
+
+      // PENTING: Jangan tampilkan layar "Ujian Selesai" palsu jika data gagal masuk ke server cloud!
+      // Lempar error agar EmergencyRecoveryModal muncul dan siswa dapat mengunduh berkas JSON cadangan.
+      if (!attemptSavedToCloud) {
+        throw new Error('Gagal menyimpan status selesai ujian ke server cloud (Koneksi terputus atau server penuh).');
+      }
+
+      // 4. Dual-write protektif untuk sekolah Shard: mirror juga ke Hub aktif (Master/Backup) agar proktor sinkron
       if (clusterClient !== supabase) {
         try {
-          const { error: mErr } = await supabase.from('student_attempts').upsert(mirrorPayload);
-          if (mErr && (mErr.code === '23505' || /duplicate|uq_session_student|unique/i.test(mErr.message || ''))) {
-            await supabase
-              .from('student_attempts')
-              .update({
-                status: 'completed',
-                submitted_at: mirrorPayload.submitted_at,
-                final_score: mirrorPayload.final_score,
-                answered_count: mirrorPayload.answered_count,
-                total_questions: mirrorPayload.total_questions
-              })
-              .eq('student_id', mirrorPayload.student_id)
-              .eq('session_id', mirrorPayload.session_id);
-          }
+          await upsertAttemptWithConflictSafe(supabase, mirrorPayload);
         } catch (mErr) {
           console.warn('[CBT] Master attempt mirror warning:', mErr);
         }
@@ -1232,21 +1417,15 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
           .eq('id', toValidUUID(student.id))
       ]);
 
-      // 4. Cadangkan jawaban secara permanen di perangkat sebelum membersihkan cache sesi aktif
+      // 5. Bersihkan jawaban draft aktif hanya setelah server mengonfirmasi simpan sukses
       try {
-        localStorage.setItem(`sasi_cbt_submitted_backup_${student.id}_${activeAttemptId}`, JSON.stringify({
-          attemptId: activeAttemptId,
-          submittedAt: new Date().toISOString(),
-          finalScore: calculatedScore,
-          answeredCount: finalAnsweredCount,
-          answers
-        }));
         localStorage.removeItem(`sasi_cbt_answers_${student.id}`);
         if (activeSession) {
           localStorage.removeItem(`sasi_cbt_answers_${student.id}_${activeSession.id}`);
         }
       } catch (e) {}
 
+      setShowEmergencyModal(false);
       setIsTerminatedByProctor(false);
       setShowFinishConfirm(false);
       setPhase('completed');
@@ -1407,6 +1586,12 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
                   <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                   <span>{tokenError}</span>
                 </p>
+              )}
+              {recoveredBannerMsg && (
+                <div className="mt-2 p-2.5 bg-emerald-50 border border-emerald-300 rounded-xl text-[11px] text-emerald-800 font-semibold flex items-start space-x-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                  <span>{recoveredBannerMsg}</span>
+                </div>
               )}
             </div>
 
