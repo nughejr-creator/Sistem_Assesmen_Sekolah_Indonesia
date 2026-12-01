@@ -16,10 +16,12 @@ import {
   proctorResetLoginStatus, 
   proctorForceSubmit,
   subscribeToExamMonitoring,
-  supabase
+  supabase,
+  primarySupabase,
+  backupSupabase
 } from '../../lib/supabase';
-import { getSupabaseClientForSchool } from '../../lib/clusterManager';
-import { toValidUUID, isStudentDataLocked, fetchStudentDataLockFromCloud } from '../../lib/syncHelper';
+import { getSupabaseClientForSchool, isFailoverActive } from '../../lib/clusterManager';
+import { toValidUUID, isStudentDataLocked, fetchStudentDataLockFromCloud, fetchSchoolAttemptsAcrossNodes } from '../../lib/syncHelper';
 import { ImportExcelModal } from './ImportExcelModal';
 import { ExamCardPrintModal } from './ExamCardPrintModal';
 import { EmergencyRecoveryModal } from './EmergencyRecoveryModal';
@@ -282,50 +284,8 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
           setSessions([]);
         }
 
-        // 3. Fetch Attempts HANYA untuk sekolah ini dari Kluster Sekolah & Master
-        let combinedAttempts: any[] = [];
-        
-        let shardAttQuery = clusterClient
-          .from('student_attempts')
-          .select('*')
-          .order('started_at', { ascending: false });
-        if (validSchoolId) {
-          shardAttQuery = shardAttQuery.eq('school_id', validSchoolId);
-        }
-        const { data: shardAttempts, error: shardAttErr } = await shardAttQuery;
-
-        if (!shardAttErr && shardAttempts && shardAttempts.length > 0) {
-          combinedAttempts = [...shardAttempts];
-        }
-
-        let masterAttQuery = supabase
-          .from('student_attempts')
-          .select('*')
-          .order('started_at', { ascending: false });
-        if (validSchoolId) {
-          masterAttQuery = masterAttQuery.eq('school_id', validSchoolId);
-        }
-        const { data: masterAttempts } = await masterAttQuery;
-
-        if (masterAttempts && masterAttempts.length > 0) {
-          const attMap = new Map<string, any>();
-          masterAttempts.forEach(m => attMap.set(m.id, m));
-          combinedAttempts.forEach(s => {
-            const m = attMap.get(s.id);
-            if (!m || s.status === 'completed' || (s.answered_count || 0) >= (m.answered_count || 0)) {
-              attMap.set(s.id, s);
-            }
-          });
-          combinedAttempts = Array.from(attMap.values());
-        }
-
-        if (combinedAttempts.length > 0) {
-          combinedAttempts.sort((a, b) => {
-            const timeA = new Date(a.submitted_at || a.started_at || 0).getTime();
-            const timeB = new Date(b.submitted_at || b.started_at || 0).getTime();
-            return timeB - timeA;
-          });
-        }
+        // 3. Fetch Attempts HANYA untuk sekolah ini dari Kluster Sekolah, Hub aktif, dan Hub sekunder
+        const combinedAttempts = await fetchSchoolAttemptsAcrossNodes(school.id);
 
         if (isMounted) {
           if (combinedAttempts.length > 0) {
@@ -341,7 +301,9 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
                 submitted_at: ca.submitted_at,
                 status: ca.status || 'working',
                 total_questions: Number(ca.total_questions) || 11,
-                answered_count: Number(ca.answered_count) || (ca.status === 'completed' ? (Number(ca.total_questions) || 11) : 0),
+                answered_count: ca.status === 'completed'
+                  ? Number(ca.answered_count ?? ca.total_questions ?? 11)
+                  : Number(ca.answered_count || 0),
                 final_score: ca.final_score
               };
             });
@@ -599,18 +561,24 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
     });
   }, [students, selectedSessionId, activeSession, sessionAttempts]);
 
-  // Helper pencarian attempt siswa dengan prioritas: completed (paling mutakhir/terbaru) > working
+  // Helper pencarian attempt siswa dengan prioritas: completed (berjawaban terbanyak & skor tertinggi) > working
   const getStudentAttempt = React.useCallback((studentId: string) => {
     const studentAtts = sessionAttempts
       .filter(a => a.student_id === studentId)
       .sort((a, b) => {
+        const compDiff = (b.status === 'completed' ? 1 : 0) - (a.status === 'completed' ? 1 : 0);
+        if (compDiff !== 0) return compDiff;
+        const ansDiff = (b.answered_count || 0) - (a.answered_count || 0);
+        if (ansDiff !== 0) return ansDiff;
+        const scoreDiff = Number(b.final_score ?? -1) - Number(a.final_score ?? -1);
+        if (scoreDiff !== 0) return scoreDiff;
         const timeA = new Date(a.submitted_at || a.started_at || 0).getTime();
         const timeB = new Date(b.submitted_at || b.started_at || 0).getTime();
-        return timeB - timeA; // Paling terbaru selalu di indeks 0
+        return timeB - timeA;
       });
 
     if (studentAtts.length === 0) return undefined;
-    return studentAtts.find(a => a.status === 'completed') || studentAtts[0];
+    return studentAtts[0];
   }, [sessionAttempts]);
 
   // Siswa terfilter berdasarkan pencarian teks & tab status
@@ -695,10 +663,45 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
           .eq('id', attemptId)
           .maybeSingle();
 
-        const { data: savedAnswers } = await clusterClient
+        let { data: savedAnswers } = await clusterClient
           .from('student_answers')
           .select('*')
           .eq('attempt_id', attemptId);
+
+        // Proteksi: Sebelum menghitung skor 0, cek apakah siswa sebenarnya sudah menyelesaikan sesi di node Hub lain
+        if (attemptRow?.student_id && attemptRow?.session_id && (!savedAnswers || savedAnswers.length === 0)) {
+          try {
+            const [mOther, bOther] = await Promise.all([
+              primarySupabase.from('student_attempts').select('*').eq('student_id', attemptRow.student_id).eq('session_id', attemptRow.session_id).eq('status', 'completed'),
+              backupSupabase.from('student_attempts').select('*').eq('student_id', attemptRow.student_id).eq('session_id', attemptRow.session_id).eq('status', 'completed')
+            ]);
+            const candidates = [...(mOther.data || []), ...(bOther.data || [])]
+              .filter((c: any) => (c.answered_count || 0) > 0 || (Number(c.final_score ?? 0) > 0))
+              .sort((a: any, b: any) => (b.answered_count || 0) - (a.answered_count || 0) || Number(b.final_score ?? 0) - Number(a.final_score ?? 0));
+
+            if (candidates.length > 0) {
+              const recovered = candidates[0];
+              const recoveredPayload = {
+                status: 'completed',
+                submitted_at: recovered.submitted_at || new Date().toISOString(),
+                final_score: recovered.final_score,
+                answered_count: recovered.answered_count,
+                total_questions: recovered.total_questions || attemptRow.total_questions || 15
+              };
+              await clusterClient.from('student_attempts').update(recoveredPayload).eq('id', attemptId);
+              setAttempts(prev => prev.map(att => att.id === attemptId ? { ...att, ...recoveredPayload } : att));
+              showNotification(`Ditemukan data selesai asli siswa di Hub! Nilai dipulihkan: ${recovered.final_score}/100 (${recovered.answered_count} Soal).`);
+              return;
+            }
+          } catch (recoverErr) {}
+
+          // Fallback cek jawaban di Master/Backup jika attemptId tersimpan di sana
+          const hubFallback = isFailoverActive() ? backupSupabase : primarySupabase;
+          if (clusterClient !== hubFallback) {
+            const { data: hubAns } = await hubFallback.from('student_answers').select('*').eq('attempt_id', attemptId);
+            if (hubAns && hubAns.length > 0) savedAnswers = hubAns;
+          }
+        }
 
         // 2. Hitung skor riil murni berdasarkan jawaban yang telah tersimpan
         const totalQ = Number(attemptRow?.total_questions) || 11;

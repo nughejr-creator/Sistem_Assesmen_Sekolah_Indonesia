@@ -10,8 +10,8 @@ import {
   MOCK_QUESTION_BANK, 
   MOCK_EXAM_PACKAGE 
 } from '../../lib/mockData';
-import { supabase } from '../../lib/supabase';
-import { getSupabaseClientForSchool } from '../../lib/clusterManager';
+import { supabase, primarySupabase, backupSupabase } from '../../lib/supabase';
+import { getSupabaseClientForSchool, initClusterNodesFromCloud, isFailoverActive } from '../../lib/clusterManager';
 import { generateValidUUID, toValidUUID, safeSupabaseUpsert } from '../../lib/syncHelper';
 import { evaluateShortAnswer, evaluateEssayLocal } from '../../lib/autoScorer';
 import { QuestionRenderer } from './QuestionRenderer';
@@ -227,6 +227,81 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
   const [isCheckingToken, setIsCheckingToken] = useState(false);
   const [sessionQuestionCount, setSessionQuestionCount] = useState<number | null>(null);
 
+  // Helper terpadu: Ambil seluruh attempt siswa untuk sesi tertentu lintas Shard + Hub aktif + Fallback Hub
+  // Mencegah duplikasi attempt_id dan mencegah siswa mengulang saat terjadi peralihan failover
+  const fetchStudentSessionAttemptsAcrossNodes = React.useCallback(async (
+    studentUuid: string,
+    sessionUuid: string,
+    targetSchoolId?: string | null
+  ): Promise<any[]> => {
+    const targetClusterClient = getSupabaseClientForSchool(targetSchoolId);
+    const allAttempts: any[] = [];
+    const seenIds = new Set<string>();
+
+    const appendAttempts = (rows?: any[] | null) => {
+      if (!rows || rows.length === 0) return;
+      rows.forEach((row: any) => {
+        if (row?.id && !seenIds.has(row.id)) {
+          seenIds.add(row.id);
+          allAttempts.push(row);
+        }
+      });
+    };
+
+    try {
+      const { data: shardAttempts } = await targetClusterClient
+        .from('student_attempts')
+        .select('*')
+        .eq('student_id', studentUuid)
+        .eq('session_id', sessionUuid)
+        .order('started_at', { ascending: false });
+      appendAttempts(shardAttempts);
+    } catch (e) {}
+
+    if (targetClusterClient !== supabase) {
+      try {
+        const { data: hubAttempts } = await supabase
+          .from('student_attempts')
+          .select('*')
+          .eq('student_id', studentUuid)
+          .eq('session_id', sessionUuid)
+          .order('started_at', { ascending: false });
+        appendAttempts(hubAttempts);
+      } catch (e) {}
+    }
+
+    // Jika belum ditemukan status completed, cek juga Hub cadangan/utama yang tidak sedang aktif
+    // agar siswa tidak diminta mengulang ketika terjadi transisi Failover di tengah ujian
+    const hasCompleted = allAttempts.some((a: any) => a.status === 'completed');
+    if (!hasCompleted) {
+      const secondaryHub = isFailoverActive() ? primarySupabase : backupSupabase;
+      if (targetClusterClient !== secondaryHub) {
+        try {
+          const { data: secondaryAttempts } = await secondaryHub
+            .from('student_attempts')
+            .select('*')
+            .eq('student_id', studentUuid)
+            .eq('session_id', sessionUuid)
+            .order('started_at', { ascending: false });
+          appendAttempts(secondaryAttempts);
+        } catch (e) {}
+      }
+    }
+
+    // Urutkan: completed > answered_count terbanyak > final_score tertinggi > terbaru
+    allAttempts.sort((a, b) => {
+      const compDiff = (b.status === 'completed' ? 1 : 0) - (a.status === 'completed' ? 1 : 0);
+      if (compDiff !== 0) return compDiff;
+      const ansDiff = (b.answered_count || 0) - (a.answered_count || 0);
+      if (ansDiff !== 0) return ansDiff;
+      const tA = new Date(a.submitted_at || a.started_at || 0).getTime();
+      const tB = new Date(b.submitted_at || b.started_at || 0).getTime();
+      return tB - tA;
+    });
+
+    return allAttempts;
+  }, []);
+
   useEffect(() => {
     let isMounted = true;
     const cleanToken = tokenInput.trim().toUpperCase();
@@ -304,43 +379,12 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
             } catch (e) {}
           }
 
-          // 3. Cek apakah siswa memiliki riwayat ujian (selesai atau sedang berjalan) untuk SESI INI (Cek Shard & Master)
-          const targetClusterClient = getSupabaseClientForSchool(student.school_id);
-          let allAttempts: any[] = [];
-
-          const { data: shardAttempts } = await targetClusterClient
-            .from('student_attempts')
-            .select('*')
-            .eq('student_id', toValidUUID(student.id))
-            .eq('session_id', toValidUUID(matched.id))
-            .order('started_at', { ascending: false });
-
-          if (shardAttempts && shardAttempts.length > 0) {
-            allAttempts = [...shardAttempts];
-          }
-
-          if (targetClusterClient !== supabase) {
-            const { data: masterAttempts } = await supabase
-              .from('student_attempts')
-              .select('*')
-              .eq('student_id', toValidUUID(student.id))
-              .eq('session_id', toValidUUID(matched.id))
-              .order('started_at', { ascending: false });
-
-            if (masterAttempts && masterAttempts.length > 0) {
-              const idSet = new Set(allAttempts.map(a => a.id));
-              masterAttempts.forEach(ma => {
-                if (!idSet.has(ma.id)) allAttempts.push(ma);
-              });
-            }
-          }
-
-          // Urutkan paling baru
-          allAttempts.sort((a, b) => {
-            const tA = new Date(a.submitted_at || a.started_at || 0).getTime();
-            const tB = new Date(b.submitted_at || b.started_at || 0).getTime();
-            return tB - tA;
-          });
+          // 3. Cek apakah siswa memiliki riwayat ujian (selesai atau sedang berjalan) untuk SESI INI
+          const allAttempts = await fetchStudentSessionAttemptsAcrossNodes(
+            toValidUUID(student.id),
+            toValidUUID(matched.id),
+            student.school_id
+          );
 
           if (isMounted) {
             const completed = allAttempts.find((a: any) => a.status === 'completed');
@@ -483,48 +527,39 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
       }
     }
 
-    // 0. Proteksi Pembatasan Ujian Ulang: Cegah siswa yang sudah menyelesaikan asesmen sesi ini masuk lagi
+    // 0. Pastikan konfigurasi kluster & status failover terkini sebelum memeriksa attempt siswa
+    try {
+      await initClusterNodesFromCloud();
+    } catch (e) {}
+
+    // Proteksi Pembatasan Ujian Ulang & Resolusi Lanjutan (Auto-Resume) langsung saat klik Mulai
+    let resolvedWorkingAttempt: any = inProgressAttemptInfo || null;
     try {
       const validStudentUUID = toValidUUID(student.id);
       const targetSessionId = matchedSession ? toValidUUID(matchedSession.id) : null;
 
       if (targetSessionId) {
-        const clusterClient = getSupabaseClientForSchool(student.school_id);
-        const { data: shardPast } = await clusterClient
-          .from('student_attempts')
-          .select('*')
-          .eq('student_id', validStudentUUID)
-          .eq('session_id', targetSessionId)
-          .eq('status', 'completed');
-
-        let pastAttempts = shardPast && shardPast.length > 0 ? shardPast : [];
-
-        if (pastAttempts.length === 0 && clusterClient !== supabase) {
-          const { data: masterPast } = await supabase
-            .from('student_attempts')
-            .select('*')
-            .eq('student_id', validStudentUUID)
-            .eq('session_id', targetSessionId)
-            .eq('status', 'completed');
-          if (masterPast && masterPast.length > 0) {
-            pastAttempts = masterPast;
-          }
-        }
-
-        if (pastAttempts && pastAttempts.length > 0) {
-          const sorted = [...pastAttempts].sort((a, b) => {
-            const timeA = new Date(a.submitted_at || a.started_at || 0).getTime();
-            const timeB = new Date(b.submitted_at || b.started_at || 0).getTime();
-            return timeB - timeA;
-          });
-          const lastAtt = sorted[0];
-          const submittedDate = lastAtt.submitted_at 
-            ? new Date(lastAtt.submitted_at).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })
+        const sessionAttempts = await fetchStudentSessionAttemptsAcrossNodes(
+          validStudentUUID,
+          targetSessionId,
+          student.school_id
+        );
+        const pastCompleted = sessionAttempts.find((a: any) => a.status === 'completed');
+        if (pastCompleted) {
+          const submittedDate = pastCompleted.submitted_at
+            ? new Date(pastCompleted.submitted_at).toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })
             : 'sebelumnya';
+          setCompletedAttemptInfo(pastCompleted);
           setTokenError(
-            `Akses Ditolak: Anda sudah menyelesaikan asesmen untuk sesi ini pada ${submittedDate} (Skor: ${lastAtt.final_score ?? '-'}). Anda tidak diperkenankan mengulang atau mengerjakan kembali soal ujian pada sesi ini. Jika Anda mengikuti sesi remedial, silakan masukkan token sesi remedial Anda.`
+            `Akses Ditolak: Anda sudah menyelesaikan asesmen untuk sesi ini pada ${submittedDate} (Skor: ${pastCompleted.final_score ?? '-'}). Anda tidak diperkenankan mengulang atau mengerjakan kembali soal ujian pada sesi ini. Jika Anda mengikuti sesi remedial, silakan masukkan token sesi remedial Anda.`
           );
           return;
+        }
+
+        const existingWorking = sessionAttempts.find((a: any) => a.status === 'working');
+        if (existingWorking) {
+          resolvedWorkingAttempt = existingWorking;
+          setInProgressAttemptInfo(existingWorking);
         }
       }
     } catch (e) {}
@@ -665,8 +700,8 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
     }
 
     // 1. Tentukan apakah ini sesi Lanjutan (Auto-Resume) atau Sesi Baru (Fresh Attempt)
-    const isResuming = Boolean(inProgressAttemptInfo);
-    const attemptId = isResuming ? inProgressAttemptInfo.id : generateValidUUID();
+    const isResuming = Boolean(resolvedWorkingAttempt);
+    let attemptId = isResuming ? resolvedWorkingAttempt.id : generateValidUUID();
     setActiveAttemptId(attemptId);
 
     let restoredAnswers: Record<string, StudentAnswer> = {};
@@ -676,10 +711,24 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
       try {
         setIsLoadingSavedAnswers(true);
         const clusterClient = getSupabaseClientForSchool(student.school_id);
-        const { data: cloudAnswers } = await clusterClient
+        let { data: cloudAnswers } = await clusterClient
           .from('student_answers')
           .select('*')
           .eq('attempt_id', toValidUUID(attemptId));
+
+        // Fallback baca dari Hub sekunder jika jawaban sebelumnya tersimpan sebelum peralihan failover
+        if ((!cloudAnswers || cloudAnswers.length === 0)) {
+          const fallbackHub = isFailoverActive() ? primarySupabase : backupSupabase;
+          if (clusterClient !== fallbackHub) {
+            const { data: fallbackAnswers } = await fallbackHub
+              .from('student_answers')
+              .select('*')
+              .eq('attempt_id', toValidUUID(attemptId));
+            if (fallbackAnswers && fallbackAnswers.length > 0) {
+              cloudAnswers = fallbackAnswers;
+            }
+          }
+        }
 
         if (cloudAnswers && cloudAnswers.length > 0) {
           cloudAnswers.forEach((ans: any) => {
@@ -699,13 +748,19 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         setIsLoadingSavedAnswers(false);
       }
 
-      // Gabungkan dengan cache lokal perangkat jika ada
+      // Gabungkan dengan cache lokal perangkat jika ada (per sesi maupun global siswa)
       try {
-        const localCached = localStorage.getItem(`sasi_cbt_answers_${student.id}`);
-        if (localCached) {
-          const parsed = JSON.parse(localCached);
-          if (typeof parsed === 'object' && parsed !== null) {
-            restoredAnswers = { ...restoredAnswers, ...parsed };
+        const localKeys = [
+          `sasi_cbt_answers_${student.id}`,
+          matchedSession ? `sasi_cbt_answers_${student.id}_${matchedSession.id}` : ''
+        ].filter(Boolean);
+        for (const k of localKeys) {
+          const localCached = localStorage.getItem(k);
+          if (localCached) {
+            const parsed = JSON.parse(localCached);
+            if (typeof parsed === 'object' && parsed !== null) {
+              restoredAnswers = { ...restoredAnswers, ...parsed };
+            }
           }
         }
       } catch (e) {}
@@ -719,9 +774,9 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
       } catch (e) {}
 
       // Hitung sisa waktu pengerjaan proporsional agar adil dan tidak bertambah saat refresh
-      if (inProgressAttemptInfo.started_at && matchedSession?.package?.duration_minutes) {
+      if (resolvedWorkingAttempt.started_at && matchedSession?.package?.duration_minutes) {
         const totalSec = matchedSession.package.duration_minutes * 60;
-        const elapsedSec = Math.floor((Date.now() - new Date(inProgressAttemptInfo.started_at).getTime()) / 1000);
+        const elapsedSec = Math.floor((Date.now() - new Date(resolvedWorkingAttempt.started_at).getTime()) / 1000);
         const remainSec = Math.max(60, totalSec - elapsedSec);
         setSecondsRemaining(remainSec);
       }
@@ -749,16 +804,20 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
     }
 
     try {
-      await safeSupabaseUpsert('student_attempts', {
+      const startRes = await safeSupabaseUpsert('student_attempts', {
         id: attemptId,
         student_id: toValidUUID(student.id),
         session_id: matchedSession ? toValidUUID(matchedSession.id) : toValidUUID('00000000-0000-0000-0000-000000000001'),
         school_id: schoolIdResolved,
         answered_count: isResuming ? Object.keys(restoredAnswers).length : 0,
         total_questions: finalQuestions.length,
-        started_at: isResuming && inProgressAttemptInfo.started_at ? inProgressAttemptInfo.started_at : new Date().toISOString(),
+        started_at: isResuming && resolvedWorkingAttempt.started_at ? resolvedWorkingAttempt.started_at : new Date().toISOString(),
         status: 'working'
       }, schoolIdResolved);
+      if (startRes.resolvedId && startRes.resolvedId !== attemptId) {
+        attemptId = startRes.resolvedId;
+        setActiveAttemptId(attemptId);
+      }
 
       // Update status login siswa via update PATCH ke Kluster dan Master
       const clusterClient = getSupabaseClientForSchool(schoolIdResolved);
@@ -1128,14 +1187,29 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         total_questions: questions.length
       };
 
-      // 2. Simpan status selesai ke target (Shard Kluster)
-      await safeSupabaseUpsert('student_attempts', attemptPayload, schoolIdResolved);
+      // 2. Simpan status selesai ke target (Shard Kluster) dengan resolusi konflik unik otomatis
+      const finishRes = await safeSupabaseUpsert('student_attempts', attemptPayload, schoolIdResolved);
+      const finalResolvedAttemptId = finishRes.resolvedId || attemptPayload.id;
+      const mirrorPayload = { ...attemptPayload, id: finalResolvedAttemptId };
 
-      // 3. Dual-write protektif: Simpan juga ke Master agar proktor & rekap selalu sinkron
+      // 3. Dual-write protektif: Simpan juga ke Hub aktif (Master/Backup) agar proktor & rekap selalu sinkron
       const clusterClient = getSupabaseClientForSchool(schoolIdResolved);
       if (clusterClient !== supabase) {
         try {
-          await supabase.from('student_attempts').upsert(attemptPayload);
+          const { error: mErr } = await supabase.from('student_attempts').upsert(mirrorPayload);
+          if (mErr && (mErr.code === '23505' || /duplicate|uq_session_student|unique/i.test(mErr.message || ''))) {
+            await supabase
+              .from('student_attempts')
+              .update({
+                status: 'completed',
+                submitted_at: mirrorPayload.submitted_at,
+                final_score: mirrorPayload.final_score,
+                answered_count: mirrorPayload.answered_count,
+                total_questions: mirrorPayload.total_questions
+              })
+              .eq('student_id', mirrorPayload.student_id)
+              .eq('session_id', mirrorPayload.session_id);
+          }
         } catch (mErr) {
           console.warn('[CBT] Master attempt mirror warning:', mErr);
         }

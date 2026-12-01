@@ -3,7 +3,7 @@ import { School, UserProfile, ExamSession, StudentAttempt, QuestionBankItem } fr
 import { MOCK_USERS, MOCK_EXAM_SESSION, MOCK_QUESTION_BANK } from '../../lib/mockData';
 import { supabase } from '../../lib/supabase';
 import { getSupabaseClientForSchool } from '../../lib/clusterManager';
-import { toValidUUID } from '../../lib/syncHelper';
+import { toValidUUID, fetchSchoolAttemptsAcrossNodes } from '../../lib/syncHelper';
 import { StudentAnswerReviewModal } from './StudentAnswerReviewModal';
 import { StudentTranscriptModal, SubjectScoreItem } from './StudentTranscriptModal';
 import {
@@ -14,6 +14,7 @@ import {
   Filter,
   CheckCircle2,
   AlertTriangle,
+  AlertCircle,
   Award,
   TrendingUp,
   Percent,
@@ -209,40 +210,10 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
           setStudents([]);
         }
 
-        // 3. Ambil Percobaan Ujian HANYA untuk sekolah ini
-        const clusterClient = getSupabaseClientForSchool(school.id);
-        let combinedAttempts: any[] = [];
-
-        let shardQuery = clusterClient.from('student_attempts').select('*');
-        if (validSchoolId) shardQuery = shardQuery.eq('school_id', validSchoolId);
-        const { data: shardAttempts, error: shardAttErr } = await shardQuery;
-
-        if (!shardAttErr && shardAttempts && shardAttempts.length > 0) {
-          combinedAttempts = [...shardAttempts];
-        }
-
-        let masterQuery = supabase.from('student_attempts').select('*');
-        if (validSchoolId) masterQuery = masterQuery.eq('school_id', validSchoolId);
-        const { data: cloudAttempts } = await masterQuery;
-
-        if (cloudAttempts && cloudAttempts.length > 0) {
-          const map = new Map<string, any>();
-          cloudAttempts.forEach(m => map.set(m.id, m));
-          combinedAttempts.forEach(s => {
-            const m = map.get(s.id);
-            if (!m || s.status === 'completed' || (s.answered_count || 0) >= (m.answered_count || 0)) {
-              map.set(s.id, s);
-            }
-          });
-          combinedAttempts = Array.from(map.values());
-        }
+        // 3. Ambil Percobaan Ujian HANYA untuk sekolah ini (Lintas Shard + Hub Aktif + Hub Sekunder)
+        const combinedAttempts = await fetchSchoolAttemptsAcrossNodes(school.id);
 
         if (combinedAttempts.length > 0 && isMounted) {
-          combinedAttempts.sort((a, b) => {
-            const timeA = new Date(a.submitted_at || a.started_at || 0).getTime();
-            const timeB = new Date(b.submitted_at || b.started_at || 0).getTime();
-            return timeB - timeA;
-          });
 
           const mappedAttempts = combinedAttempts.map(ca => {
             const matchedSession = (cloudSessions || []).find((s: any) => s.id === ca.session_id);
@@ -500,13 +471,22 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
         }
       });
 
-      // Jika dalam mode per-sesi tunggal, hanya evaluasi sesi tersebut
+      // Jika dalam mode per-sesi tunggal, hanya evaluasi sesi tersebut (prioritaskan attempt selesai dengan jawaban & nilai terbaik)
       if (!isCombinedMode && activeSession) {
         const activeSubj = extractSubjectFromSession(activeSession);
-        const specificAttempt = studentAttempts.find(a => 
-          a.session_id === activeSession.id || 
-          (a.session?.token_code && activeSession.token_code && a.session.token_code === activeSession.token_code)
-        );
+        const matchingAttempts = studentAttempts
+          .filter(a =>
+            a.session_id === activeSession.id ||
+            (a.session?.token_code && activeSession.token_code && a.session.token_code === activeSession.token_code)
+          )
+          .sort((a, b) => {
+            const compDiff = (b.status === 'completed' ? 1 : 0) - (a.status === 'completed' ? 1 : 0);
+            if (compDiff !== 0) return compDiff;
+            const ansDiff = (b.answered_count || 0) - (a.answered_count || 0);
+            if (ansDiff !== 0) return ansDiff;
+            return Number(b.final_score ?? -1) - Number(a.final_score ?? -1);
+          });
+        const specificAttempt = matchingAttempts[0];
         nilaiMapel[activeSubj.id] = (specificAttempt && specificAttempt.final_score !== null && specificAttempt.final_score !== undefined)
           ? Number(specificAttempt.final_score)
           : null;

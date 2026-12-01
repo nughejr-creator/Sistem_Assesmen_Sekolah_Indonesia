@@ -4,7 +4,7 @@
  * tidak saling menimpa secara destruktif, dan selalu menggunakan format UUID yang valid bagi PostgreSQL.
  */
 
-import { supabase } from './supabase';
+import { supabase, primarySupabase, backupSupabase } from './supabase';
 import { 
   getSupabaseClientForSchool, 
   formatUserProfileForShard, 
@@ -12,7 +12,8 @@ import {
   getClusterNodes,
   getClientForNode,
   getNodeForSchool,
-  checkAndHandleAutoFailover
+  checkAndHandleAutoFailover,
+  isFailoverActive
 } from './clusterManager';
 import { BlueprintItem, QuestionBankItem, QuestionOption, QuestionWriterAssignment } from '../types/database';
 import { mergeRevisionNotes } from './revisionThreadHelper';
@@ -389,7 +390,7 @@ export async function safeSupabaseUpsert<T extends Record<string, any>>(
   tableName: string,
   records: T | T[],
   schoolId?: string | null
-): Promise<{ success: boolean; error?: any }> {
+): Promise<{ success: boolean; error?: any; resolvedId?: string }> {
   try {
     const dataToInsert = Array.isArray(records) ? records : [records];
     if (dataToInsert.length === 0) return { success: true };
@@ -438,11 +439,76 @@ export async function safeSupabaseUpsert<T extends Record<string, any>>(
 
     const { error } = await client.from(tableName).upsert(dataToInsert as any);
     if (error) {
+      // Tangani konflik unik (session_id, student_id) pada student_attempts agar tidak gagal diam-diam
+      const isUniqueConflict = tableName === 'student_attempts' && (
+        error.code === '23505' ||
+        /duplicate|uq_session_student|unique/i.test(error.message || '')
+      );
+      if (isUniqueConflict && dataToInsert[0]?.student_id && dataToInsert[0]?.session_id) {
+        const row = dataToInsert[0];
+        const { data: existing } = await client
+          .from('student_attempts')
+          .select('id, status, answered_count, final_score')
+          .eq('student_id', row.student_id)
+          .eq('session_id', row.session_id)
+          .maybeSingle();
+
+        if (existing?.id) {
+          const { id: _ignoredId, started_at: _ignoredStart, ...updateFields } = row;
+          // Jangan menimpa status completed yang sudah punya skor valid dengan working baru
+          const shouldPreserveCompleted =
+            existing.status === 'completed' &&
+            row.status !== 'completed' &&
+            (existing.answered_count || 0) > 0;
+
+          if (!shouldPreserveCompleted) {
+            await client
+              .from('student_attempts')
+              .update(updateFields)
+              .eq('id', existing.id);
+          }
+
+          // Tautkan ulang jawaban (student_answers) dari attempt_id sementara ke attempt_id resmi
+          if (row.id && existing.id !== row.id) {
+            try {
+              const { error: relinkErr } = await client
+                .from('student_answers')
+                .update({ attempt_id: existing.id })
+                .eq('attempt_id', row.id);
+              if (relinkErr) {
+                // Jika ada tabrakan uq_attempt_question, pindahkan per butir soal
+                const { data: newAns } = await client
+                  .from('student_answers')
+                  .select('*')
+                  .eq('attempt_id', row.id);
+                if (newAns && newAns.length > 0) {
+                  for (const ans of newAns) {
+                    await client
+                      .from('student_answers')
+                      .delete()
+                      .eq('attempt_id', existing.id)
+                      .eq('question_id', ans.question_id);
+                    await client
+                      .from('student_answers')
+                      .update({ attempt_id: existing.id })
+                      .eq('id', ans.id);
+                  }
+                }
+              }
+            } catch (relinkEx) {
+              console.warn('[Supabase Sync] Relink student_answers warning:', relinkEx);
+            }
+          }
+
+          return { success: true, resolvedId: existing.id };
+        }
+      }
+
       checkAndHandleAutoFailover(error);
       console.warn(`[Supabase Sync] Warning saat upsert ke tabel "${tableName}":`, error.message, error.details || '');
       return { success: false, error };
     }
-    return { success: true };
+    return { success: true, resolvedId: dataToInsert[0]?.id };
   } catch (err) {
     checkAndHandleAutoFailover(err);
     console.warn(`[Supabase Sync] Exception saat upsert ke tabel "${tableName}":`, err);
@@ -1436,5 +1502,66 @@ export async function setStudentDataLock(locked: boolean, adminName: string = 'S
     return false;
   }
 }
+
+/**
+ * Mengambil dan menggabungkan daftar student_attempts untuk satu sekolah dari
+ * Shard Kluster Sekolah + Hub Aktif (Master/Backup) + Hub Sekunder, dengan
+ * prioritas status 'completed', answered_count terbanyak, dan skor tertinggi.
+ */
+export async function fetchSchoolAttemptsAcrossNodes(schoolId?: string | null): Promise<any[]> {
+  const validSchoolId = schoolId ? toValidUUID(schoolId) : null;
+  const clusterClient = getSupabaseClientForSchool(schoolId);
+  const attMap = new Map<string, any>();
+
+  const mergeRows = (rows?: any[] | null) => {
+    if (!rows || rows.length === 0) return;
+    rows.forEach((row: any) => {
+      if (!row?.id) return;
+      const prev = attMap.get(row.id);
+      if (!prev) {
+        attMap.set(row.id, row);
+        return;
+      }
+      const prevComp = prev.status === 'completed' ? 1 : 0;
+      const rowComp = row.status === 'completed' ? 1 : 0;
+      const prevScore = Number(prev.final_score ?? -1);
+      const rowScore = Number(row.final_score ?? -1);
+      if (
+        rowComp > prevComp ||
+        (rowComp === prevComp && (row.answered_count || 0) > (prev.answered_count || 0)) ||
+        (rowComp === prevComp && (row.answered_count || 0) === (prev.answered_count || 0) && rowScore > prevScore)
+      ) {
+        attMap.set(row.id, row);
+      }
+    });
+  };
+
+  const queryClient = async (client: any) => {
+    try {
+      let q = client.from('student_attempts').select('*').order('started_at', { ascending: false });
+      if (validSchoolId) q = q.eq('school_id', validSchoolId);
+      const { data, error } = await q;
+      if (!error) mergeRows(data);
+    } catch (e) {}
+  };
+
+  const tasks: Promise<void>[] = [queryClient(clusterClient)];
+  if (clusterClient !== supabase) {
+    tasks.push(queryClient(supabase));
+  }
+  const secondaryHub = isFailoverActive() ? primarySupabase : backupSupabase;
+  if (clusterClient !== secondaryHub) {
+    tasks.push(queryClient(secondaryHub));
+  }
+
+  await Promise.all(tasks);
+
+  return Array.from(attMap.values()).sort((a, b) => {
+    const timeA = new Date(a.submitted_at || a.started_at || 0).getTime();
+    const timeB = new Date(b.submitted_at || b.started_at || 0).getTime();
+    return timeB - timeA;
+  });
+}
+
 
 
