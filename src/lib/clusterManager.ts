@@ -484,6 +484,66 @@ export function formatTeacherForShard(t: any) {
 }
 
 /**
+ * Rekonsiliasi konflik username yang sama dengan ID berbeda di Shard sebelum upsert.
+ * Mencegah error duplicate key "user_profiles_username_key" tanpa menghapus riwayat student_attempts.
+ */
+async function reconcileUsernameIdConflicts(
+  targetClient: SupabaseClient,
+  usersData: any[]
+): Promise<{ error?: string }> {
+  const byUsername = new Map<string, any>();
+  for (const u of usersData) {
+    if (u.username) byUsername.set(String(u.username), u);
+  }
+  const usernames = Array.from(byUsername.keys());
+  if (usernames.length === 0) return {};
+
+  const CHUNK = 100;
+  for (let i = 0; i < usernames.length; i += CHUNK) {
+    const chunk = usernames.slice(i, i + CHUNK);
+    const { data: existingRows, error: fetchErr } = await targetClient
+      .from('user_profiles')
+      .select('id, username')
+      .in('username', chunk);
+
+    if (fetchErr || !existingRows) continue;
+
+    for (const su of existingRows) {
+      const mu = byUsername.get(su.username);
+      if (!mu || su.id === mu.id) continue;
+
+      const tempUsername = `__migrating_${su.id.slice(0, 8)}_${Date.now()}`;
+      const { error: renErr } = await targetClient
+        .from('user_profiles')
+        .update({ username: tempUsername })
+        .eq('id', su.id);
+      if (renErr) {
+        return { error: `Gagal membebaskan username "${su.username}" di Shard: ${renErr.message}` };
+      }
+
+      const { error: insErr } = await targetClient
+        .from('user_profiles')
+        .upsert(formatUserProfileForShard(mu));
+      if (insErr) {
+        await targetClient.from('user_profiles').update({ username: su.username }).eq('id', su.id);
+        return { error: `Gagal migrasi akun "${mu.username}" ke ID Master: ${insErr.message}` };
+      }
+
+      const { error: attErr } = await targetClient
+        .from('student_attempts')
+        .update({ student_id: mu.id })
+        .eq('student_id', su.id);
+
+      if (!attErr) {
+        await targetClient.from('user_profiles').delete().eq('id', su.id);
+      }
+    }
+  }
+
+  return {};
+}
+
+/**
  * Sinkronisasi data user_profiles (siswa, guru) dan teachers dari Master Hub ke Shard Node
  */
 export const syncSchoolUsersToClusterNode = async (
@@ -525,8 +585,18 @@ export const syncSchoolUsersToClusterNode = async (
     let syncedStudentsCount = 0;
     let syncedTeachersCount = 0;
 
-    // 3. Upsert user_profiles ke Target Shard Node dengan Sanitasi Kolom
+    // 3. Rekonsiliasi konflik username-vs-ID & Upsert user_profiles ke Target Shard Node
     if (usersData && usersData.length > 0) {
+      const conflictRes = await reconcileUsernameIdConflicts(targetClient, usersData);
+      if (conflictRes.error) {
+        return {
+          success: false,
+          syncedStudents: 0,
+          syncedTeachers: 0,
+          error: conflictRes.error
+        };
+      }
+
       // Chunking per 50 records agar aman dari batas payload
       const CHUNK = 50;
       for (let i = 0; i < usersData.length; i += CHUNK) {

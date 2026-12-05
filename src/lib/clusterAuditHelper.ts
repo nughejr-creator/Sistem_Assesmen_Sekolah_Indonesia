@@ -20,10 +20,12 @@ export interface SchoolAuditResult {
   teachers: AuditCountDetail;
   credentialMismatches: number;
   orphanInShard: number;
+  idMismatches?: number;
   diagnostics: {
     missingUsernames: string[];
     credentialMismatchUsernames: string[];
     orphanUsernames: string[];
+    idMismatchUsernames?: string[];
   };
   errorMessage?: string;
   durationMs: number;
@@ -150,6 +152,7 @@ export async function auditSchoolSharding(
     const masterUsernames = new Set(masterUsers.map(u => (u.username || '').toLowerCase().trim()));
     const missingUsernames: string[] = [];
     const credentialMismatchUsernames: string[] = [];
+    const idMismatchUsernames: string[] = [];
 
     let matchedStudents = 0;
     let matchedProctors = 0;
@@ -174,6 +177,10 @@ export async function auditSchoolSharding(
       if (!su) {
         missingUsernames.push(`${mu.full_name} (${mu.username}) [${mu.role}]`);
         continue;
+      }
+
+      if (su.id !== mu.id) {
+        idMismatchUsernames.push(`${mu.full_name} (${mu.username}) [ID Shard != Master]`);
       }
 
       // Cek kecocokan role
@@ -203,7 +210,11 @@ export async function auditSchoolSharding(
     const isStudentMatch = mStudents.length === sStudents.length && missingUsernames.filter(u => u.includes('[student]')).length === 0;
     const isProctorMatch = mProctors.length === sProctors.length && missingUsernames.filter(u => u.includes('[proctor]')).length === 0;
     const isTeacherMatch = mTeachers.length === sTeachers.length;
-    const hasZeroMismatches = missingUsernames.length === 0 && credMismatches === 0 && orphanUsernames.length === 0;
+    const hasZeroMismatches =
+      missingUsernames.length === 0 &&
+      credMismatches === 0 &&
+      orphanUsernames.length === 0 &&
+      idMismatchUsernames.length === 0;
 
     const isValid = isStudentMatch && isProctorMatch && isTeacherMatch && hasZeroMismatches;
 
@@ -235,10 +246,12 @@ export async function auditSchoolSharding(
       },
       credentialMismatches: credMismatches,
       orphanInShard: orphanUsernames.length,
+      idMismatches: idMismatchUsernames.length,
       diagnostics: {
         missingUsernames,
         credentialMismatchUsernames,
-        orphanUsernames
+        orphanUsernames,
+        idMismatchUsernames
       },
       durationMs: Math.round(performance.now() - startTime)
     };
