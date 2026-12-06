@@ -5,6 +5,7 @@ import { getSupabaseClientForSchool } from '../../lib/clusterManager';
 import { toValidUUID, safeSupabaseUpsert, generateValidUUID } from '../../lib/syncHelper';
 import { evaluateShortAnswer, evaluateEssayLocal } from '../../lib/autoScorer';
 import { RichMathText } from '../common/RichMathText';
+import { StimulusMediaDisplay } from '../cbt/QuestionRenderer';
 import { 
   X, 
   CheckCircle2, 
@@ -525,6 +526,26 @@ export const StudentAnswerReviewModal: React.FC<StudentAnswerReviewModalProps> =
                       </div>
                     </div>
 
+                    {/* Stimulus Soal jika ada (teks atau gambar media) */}
+                    {(q.stimulus_text || q.stimulus_media_url) && (
+                      <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-xl space-y-2 overflow-hidden clearfix">
+                        <span className="text-[10px] font-black uppercase tracking-wider text-amber-800 block">
+                          Stimulus Soal:
+                        </span>
+                        {q.stimulus_media_position !== 'below' && (
+                          <StimulusMediaDisplay question={q} />
+                        )}
+                        {q.stimulus_text && (
+                          <div className="text-xs text-slate-800 leading-relaxed font-serif">
+                            <RichMathText content={q.stimulus_text} />
+                          </div>
+                        )}
+                        {q.stimulus_media_position === 'below' && (
+                          <StimulusMediaDisplay question={q} />
+                        )}
+                      </div>
+                    )}
+
                     {/* Pertanyaan */}
                     <div className="text-xs sm:text-sm text-slate-800 leading-relaxed">
                       <RichMathText content={q.question_text} />
@@ -537,8 +558,8 @@ export const StudentAnswerReviewModal: React.FC<StudentAnswerReviewModalProps> =
                         <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 block">
                           Jawaban Siswa:
                         </span>
-                        <div className="text-xs font-bold text-slate-900 break-words font-mono">
-                          {studentDisplayAnswer}
+                        <div className="text-xs font-bold text-slate-900 break-words">
+                          <RichMathText content={studentDisplayAnswer} />
                         </div>
                       </div>
 

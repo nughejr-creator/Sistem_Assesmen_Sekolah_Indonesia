@@ -95,7 +95,7 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
     } catch (e) {}
     return [];
   });
-  const [selectedSessionId, setSelectedSessionId] = useState<string>('all');
+  const [selectedSessionId, setSelectedSessionId] = useState<string>('');
   const [proctorSessionTab, setProctorSessionTab] = useState<'active' | 'archived'>('active');
 
   const activeSessions = useMemo(() => {
@@ -107,6 +107,16 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
   }, [sessions]);
 
   const displayedSessions = proctorSessionTab === 'active' ? activeSessions : closedArchivedSessions;
+
+  useEffect(() => {
+    if (displayedSessions.length > 0) {
+      if (!displayedSessions.some(s => s.id === selectedSessionId)) {
+        setSelectedSessionId(displayedSessions[0].id);
+      }
+    } else if (selectedSessionId !== '') {
+      setSelectedSessionId('');
+    }
+  }, [displayedSessions, selectedSessionId]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'working' | 'completed' | 'unattempted'>('all');
@@ -276,9 +286,8 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
           } catch (e) {}
 
           setSelectedSessionId(prev => {
-            if (prev === 'all') return 'all';
             if (prev && finalSessionsList.some(s => s.id === prev)) return prev;
-            return 'all';
+            return finalSessionsList[0]?.id || '';
           });
         } else if (isMounted) {
           setSessions([]);
@@ -541,8 +550,8 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
 
   // Filter siswa berdasarkan sesi yang dipilih
   const sessionStudents = React.useMemo(() => {
-    if (selectedSessionId === 'all' || !activeSession) {
-      return students;
+    if (!activeSession) {
+      return [];
     }
     const sessionGrade = getSessionGrade(activeSession);
 
@@ -929,7 +938,7 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
           </div>
 
           <span className="text-[10px] font-bold px-2.5 py-1 bg-slate-100 text-slate-600 rounded-full border border-slate-200 self-start sm:self-auto shrink-0">
-            {selectedSessionId === 'all' ? 'Mode: Tampilkan Seluruh Sesi' : `Mode: Terfokus pada 1 Sesi`}
+            {activeSession ? 'Mode: Terfokus pada 1 Sesi' : 'Belum Ada Sesi Terpilih'}
           </span>
         </div>
 
@@ -947,34 +956,6 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
             </div>
           ) : (
             <>
-              {/* Option: Semua Sesi */}
-              <button
-                type="button"
-                onClick={() => setSelectedSessionId('all')}
-                className={`text-left p-3 rounded-xl border transition-all flex flex-col justify-between ${
-                  selectedSessionId === 'all'
-                    ? 'bg-slate-900 text-white border-slate-900 shadow-md ring-2 ring-slate-900/20'
-                    : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded ${
-                    selectedSessionId === 'all' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'
-                  }`}>
-                    Semua Sesi
-                  </span>
-                  <span className={`text-[10px] font-bold ${selectedSessionId === 'all' ? 'text-brand-300' : 'text-slate-500'}`}>
-                    {students.length} Siswa Total
-                  </span>
-                </div>
-                <div className="font-extrabold text-xs truncate">
-                  Gabungan Seluruh Kelas
-                </div>
-                <div className={`text-[10px] mt-1 ${selectedSessionId === 'all' ? 'text-slate-300' : 'text-slate-500'}`}>
-                  Monitoring umum semua tingkatan
-                </div>
-              </button>
-
               {/* Cards Per Sesi */}
               {displayedSessions.map((sess) => {
                 const isSelected = selectedSessionId === sess.id;

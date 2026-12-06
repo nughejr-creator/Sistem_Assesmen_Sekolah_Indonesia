@@ -23,6 +23,7 @@ import {
   testGeminiApiKey
 } from '../../lib/autoScorer';
 import { RichMathText } from '../common/RichMathText';
+import { StimulusMediaDisplay } from '../cbt/QuestionRenderer';
 import { filterSessionsForTeacher, filterStudentsForTeacher, checkIsGuruKelas } from '../../lib/teacherScope';
 import { 
   CheckCircle2, 
@@ -204,50 +205,9 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
             };
           });
           setAttempts(mappedAttempts as StudentAttempt[]);
-        }
-
-        // Ambil student answers HANYA untuk attempt sekolah ini (tidak select * seluruh database!)
-        let combinedAnswers: any[] = [];
-        const attemptIds = combinedAttempts.map(a => a.id).filter(Boolean);
-
-        if (attemptIds.length > 0) {
-          // Chunk per 100 agar query IN tidak overload
-          const targetChunks = attemptIds.slice(0, 100);
-          const { data: shardAnswers } = await clusterClient
-            .from('student_answers')
-            .select('*')
-            .in('attempt_id', targetChunks);
-
-          if (shardAnswers && shardAnswers.length > 0) {
-            combinedAnswers = [...shardAnswers];
-          }
-
-          if (clusterClient !== supabase) {
-            const { data: masterAnswers } = await supabase
-              .from('student_answers')
-              .select('*')
-              .in('attempt_id', targetChunks);
-
-            if (masterAnswers && masterAnswers.length > 0) {
-              const map = new Map<string, any>();
-              masterAnswers.forEach(m => {
-                const key = `${m.attempt_id}_${m.question_id}`;
-                map.set(key, m);
-              });
-              combinedAnswers.forEach(s => {
-                const key = `${s.attempt_id}_${s.question_id}`;
-                const existing = map.get(key);
-                if (!existing || (s.updated_at && (!existing.updated_at || new Date(s.updated_at) > new Date(existing.updated_at)))) {
-                  map.set(key, s);
-                }
-              });
-              combinedAnswers = Array.from(map.values());
-            }
-          }
-        }
-
-        if (isMounted) {
-          setStudentAnswers(combinedAnswers as StudentAnswer[]);
+        } else if (isMounted) {
+          setAttempts([]);
+          setStudentAnswers([]);
         }
       } catch (err) {
         console.warn('Teacher data fetch warning:', err);
@@ -374,6 +334,72 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
 
     loadSessionSpecificQuestions();
   }, [activeSession?.id, activeSession?.package_id, teacher.grade_class, teacher.assigned_level]);
+
+  // Muat student_answers HANYA untuk sesi/paket yang sedang dibuka (hemat egress & bebas batas 100 attempt)
+  useEffect(() => {
+    let isMounted = true;
+
+    const loadSessionSpecificAnswers = async () => {
+      if (!activeSession) {
+        if (isMounted) setStudentAnswers([]);
+        return;
+      }
+
+      const sessionAttemptIds = attempts
+        .filter(a => a.session_id === activeSession.id)
+        .map(a => a.id)
+        .filter(Boolean);
+
+      if (sessionAttemptIds.length === 0) {
+        if (isMounted) setStudentAnswers([]);
+        return;
+      }
+
+      try {
+        const clusterClient = getSupabaseClientForSchool(teacher.school_id);
+        const mergedMap = new Map<string, any>();
+        const CHUNK = 100;
+
+        for (let i = 0; i < sessionAttemptIds.length; i += CHUNK) {
+          const idChunk = sessionAttemptIds.slice(i, i + CHUNK);
+          const { data: shardAnswers } = await clusterClient
+            .from('student_answers')
+            .select('*')
+            .in('attempt_id', idChunk);
+
+          (shardAnswers || []).forEach(s => {
+            mergedMap.set(`${s.attempt_id}_${s.question_id}`, s);
+          });
+
+          if (clusterClient !== supabase) {
+            const { data: masterAnswers } = await supabase
+              .from('student_answers')
+              .select('*')
+              .in('attempt_id', idChunk);
+
+            (masterAnswers || []).forEach(m => {
+              const key = `${m.attempt_id}_${m.question_id}`;
+              const existing = mergedMap.get(key);
+              if (!existing || (m.updated_at && (!existing.updated_at || new Date(m.updated_at) > new Date(existing.updated_at)))) {
+                mergedMap.set(key, m);
+              }
+            });
+          }
+        }
+
+        if (isMounted) {
+          setStudentAnswers(Array.from(mergedMap.values()) as StudentAnswer[]);
+        }
+      } catch (err) {
+        console.warn('Gagal memuat jawaban sesi aktif:', err);
+      }
+    };
+
+    loadSessionSpecificAnswers();
+    return () => {
+      isMounted = false;
+    };
+  }, [activeSession?.id, attempts, teacher.school_id]);
 
   // Filter siswa sesuai kelas binaan
   const allowedStudents = useMemo(() => {
@@ -986,6 +1012,26 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
             </div>
           </div>
 
+          {/* Stimulus Soal jika ada (teks atau gambar media) */}
+          {(currentQuestion.stimulus_text || currentQuestion.stimulus_media_url) && (
+            <div className="p-3 sm:p-3.5 bg-amber-50/70 border border-amber-200/80 rounded-xl space-y-2 overflow-hidden clearfix">
+              <span className="text-[10px] font-black uppercase tracking-wider text-amber-800 block">
+                Stimulus Soal:
+              </span>
+              {currentQuestion.stimulus_media_position !== 'below' && (
+                <StimulusMediaDisplay question={currentQuestion} />
+              )}
+              {currentQuestion.stimulus_text && (
+                <div className="text-xs text-slate-800 leading-relaxed font-serif">
+                  <RichMathText content={currentQuestion.stimulus_text} />
+                </div>
+              )}
+              {currentQuestion.stimulus_media_position === 'below' && (
+                <StimulusMediaDisplay question={currentQuestion} />
+              )}
+            </div>
+          )}
+
           {/* 3. Pokok Pertanyaan (Padding Proporsional p-3 sm:p-3.5) */}
           <div className="text-xs sm:text-sm text-slate-900 leading-relaxed bg-slate-50/90 p-3 sm:p-3.5 rounded-xl border border-slate-200/80">
             <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">Pokok Pertanyaan:</span>
@@ -1188,7 +1234,9 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
                                     <span className="font-mono bg-white px-1.5 py-0.5 rounded border text-[11px]">
                                       {selectedOpt.option_label || 'Pilihan'}
                                     </span>
-                                    <span>{selectedOpt.option_text}</span>
+                                    <div className="min-w-0">
+                                      <RichMathText content={selectedOpt.option_text} />
+                                    </div>
                                     <span className="font-black">{isCorrect ? '✓' : '✕'}</span>
                                   </span>
                                 ) : (
@@ -1197,9 +1245,14 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
                                   </span>
                                 )}
                                 {!isCorrect && correctOpt && (
-                                  <span className="text-[11px] text-slate-500 italic">
-                                    (Kunci: <strong>{correctOpt.option_label}. {correctOpt.option_text}</strong>)
-                                  </span>
+                                  <div className="text-[11px] text-slate-500 italic flex items-center gap-1 flex-wrap">
+                                    <span>(Kunci:</span>
+                                    <strong className="inline-flex items-center gap-1">
+                                      <span>{correctOpt.option_label}.</span>
+                                      <RichMathText content={correctOpt.option_text} />
+                                    </strong>
+                                    <span>)</span>
+                                  </div>
                                 )}
                               </div>
                             );
@@ -1223,7 +1276,9 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
                                             : 'bg-rose-100 text-rose-800 border-rose-300'
                                         }`}>
                                           <span className="font-mono bg-white/70 px-1 rounded">{opt.option_label || '•'}</span>
-                                          <span>{opt.option_text}</span>
+                                          <div className="min-w-0">
+                                            <RichMathText content={opt.option_text} />
+                                          </div>
                                           <span className="font-black">{isThisCorrect ? '✓' : '✕'}</span>
                                         </span>
                                       );
@@ -1235,8 +1290,14 @@ export const TeacherGradingWorkspace: React.FC<TeacherGradingWorkspaceProps> = (
                                   )}
                                 </div>
                                 {!isAllCorrect && correctOpts.length > 0 && (
-                                  <div className="text-[10px] text-slate-500 italic">
-                                    Kunci: {correctOpts.map(o => `${o.option_label}. ${o.option_text}`).join(' • ')}
+                                  <div className="text-[10px] text-slate-500 italic flex items-center gap-1.5 flex-wrap">
+                                    <span>Kunci:</span>
+                                    {correctOpts.map(o => (
+                                      <span key={o.id} className="inline-flex items-center gap-1">
+                                        <span>{o.option_label}.</span>
+                                        <RichMathText content={o.option_text} />
+                                      </span>
+                                    ))}
                                   </div>
                                 )}
                               </div>
