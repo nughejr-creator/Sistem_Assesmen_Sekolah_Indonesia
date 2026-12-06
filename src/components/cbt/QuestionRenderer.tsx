@@ -11,6 +11,55 @@ interface QuestionRendererProps {
   showAnswerKey?: boolean;
 }
 
+export const StimulusMediaDisplay: React.FC<{ question: Partial<QuestionBankItem> }> = ({ question }) => {
+  if (!question.stimulus_media_url) return null;
+
+  let width = question.stimulus_media_width;
+  let align = question.stimulus_media_align;
+  let caption = question.stimulus_media_caption;
+  let cleanUrl = question.stimulus_media_url;
+
+  // Ekstrak metadata ukuran, tata letak, dan caption dari URL jika tersimpan sebagai fragment #meta:
+  if (cleanUrl.includes('#meta:')) {
+    const parts = cleanUrl.split('#meta:');
+    cleanUrl = parts[0];
+    const params = new URLSearchParams(parts[1] || '');
+    if (!width && params.get('w')) width = params.get('w')!;
+    if (!align && params.get('a')) align = params.get('a') as any;
+    if (!caption && params.get('c')) caption = decodeURIComponent(params.get('c')!);
+  }
+
+  const containerClass = align === 'left'
+    ? 'flex justify-start'
+    : align === 'right'
+    ? 'flex justify-end'
+    : align === 'float-left'
+    ? 'float-left mr-5 mb-4 max-w-[50%]'
+    : align === 'float-right'
+    ? 'float-right ml-5 mb-4 max-w-[50%]'
+    : 'flex flex-col items-center justify-center';
+
+  return (
+    <div className={containerClass}>
+      <div
+        className="bg-white p-2.5 rounded-xl border border-slate-200 inline-block shadow-2xs"
+        style={{ width: width ? width : 'auto', maxWidth: '100%' }}
+      >
+        <img
+          src={cleanUrl}
+          alt={caption || 'Stimulus Asesmen'}
+          className="max-h-72 w-full object-contain rounded-lg"
+        />
+        {caption && (
+          <p className="text-[11px] text-slate-500 text-center italic mt-1.5 font-serif">
+            {caption}
+          </p>
+        )}
+      </div>
+    </div>
+  );
+};
+
 export const QuestionRenderer: React.FC<QuestionRendererProps> = ({
   question,
   fontSize,
@@ -86,71 +135,6 @@ export const QuestionRenderer: React.FC<QuestionRendererProps> = ({
     onUpdateAnswer(answeredIds, JSON.stringify(currentMap));
   };
 
-  // Image layout helper
-  const getImageContainerClass = () => {
-    switch (question.stimulus_media_align) {
-      case 'left':
-        return 'flex justify-start';
-      case 'right':
-        return 'flex justify-end';
-      case 'float-left':
-        return 'float-left mr-5 mb-4 max-w-[50%]';
-      case 'float-right':
-        return 'float-right ml-5 mb-4 max-w-[50%]';
-      case 'center':
-      default:
-        return 'flex flex-col items-center justify-center';
-    }
-  };
-
-  const renderStimulusMedia = () => {
-    if (!question.stimulus_media_url) return null;
-
-    let width = question.stimulus_media_width;
-    let align = question.stimulus_media_align;
-    let caption = question.stimulus_media_caption;
-    let cleanUrl = question.stimulus_media_url;
-
-    // Ekstrak metadata ukuran, tata letak, dan caption dari URL jika tersimpan sebagai fragment #meta:
-    if (cleanUrl.includes('#meta:')) {
-      const parts = cleanUrl.split('#meta:');
-      cleanUrl = parts[0];
-      const params = new URLSearchParams(parts[1] || '');
-      if (!width && params.get('w')) width = params.get('w')!;
-      if (!align && params.get('a')) align = params.get('a') as any;
-      if (!caption && params.get('c')) caption = decodeURIComponent(params.get('c')!);
-    }
-
-    const containerClass = align === 'left' 
-      ? 'flex justify-start' 
-      : align === 'right' 
-      ? 'flex justify-end' 
-      : align === 'float-left' 
-      ? 'float-left mr-5 mb-4 max-w-[50%]' 
-      : align === 'float-right' 
-      ? 'float-right ml-5 mb-4 max-w-[50%]' 
-      : 'flex flex-col items-center justify-center';
-
-    return (
-      <div className={containerClass}>
-        <div 
-          className="bg-white p-2.5 rounded-xl border border-slate-200 inline-block shadow-2xs"
-          style={{ width: width ? width : 'auto', maxWidth: '100%' }}
-        >
-          <img
-            src={cleanUrl}
-            alt={caption || "Stimulus Asesmen"}
-            className="max-h-72 w-full object-contain rounded-lg"
-          />
-          {caption && (
-            <p className="text-[11px] text-slate-500 text-center italic mt-1.5 font-serif">
-              {caption}
-            </p>
-          )}
-        </div>
-      </div>
-    );
-  };
 
   // User Requirement: jika stimulus kosong (termasuk tag HTML kosong &nbsp; / spasi), jangan tampilkan sama sekali
   const cleanStimulusText = question.stimulus_text 
@@ -176,7 +160,7 @@ export const QuestionRenderer: React.FC<QuestionRendererProps> = ({
           </div>
 
           {/* Posisi Gambar: Di Atas Teks (default) */}
-          {question.stimulus_media_position !== 'below' && renderStimulusMedia()}
+          {question.stimulus_media_position !== 'below' && <StimulusMediaDisplay question={question} />}
 
           {hasStimulusText && (
             <div className="text-slate-800 leading-relaxed font-serif bg-white/70 p-4 rounded-xl border border-slate-200/60 shadow-2xs">
@@ -185,7 +169,7 @@ export const QuestionRenderer: React.FC<QuestionRendererProps> = ({
           )}
 
           {/* Posisi Gambar: Di Bawah Teks (Sesuai Permintaan User) */}
-          {question.stimulus_media_position === 'below' && renderStimulusMedia()}
+          {question.stimulus_media_position === 'below' && <StimulusMediaDisplay question={question} />}
         </div>
       )}
 

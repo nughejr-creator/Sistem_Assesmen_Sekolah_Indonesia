@@ -18,6 +18,7 @@ import {
   MOCK_SUBJECTS 
 } from '../../lib/mockData';
 import { supabase } from '../../lib/supabase';
+import { StimulusMediaDisplay } from '../cbt/QuestionRenderer';
 import { 
   Package, 
   Plus, 
@@ -3126,16 +3127,20 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
                         </span>
                       </div>
 
-                      {/* Stimulus jika ada */}
-                      {q.stimulus_text && (
-                        <div className="p-3.5 bg-amber-50/70 border border-amber-200/80 rounded-xl space-y-1">
+                      {/* Stimulus jika ada (teks atau gambar media) */}
+                      {(q.stimulus_text || q.stimulus_media_url) && (
+                        <div className="p-3.5 bg-amber-50/70 border border-amber-200/80 rounded-xl space-y-2 overflow-hidden clearfix">
                           <span className="text-[10px] font-black uppercase tracking-wider text-amber-800 flex items-center space-x-1">
                             <Sparkles className="w-3 h-3 text-amber-600" />
                             <span>Stimulus Soal</span>
                           </span>
-                          <div className="text-xs text-slate-800 leading-relaxed font-serif">
-                            <RichMathText content={q.stimulus_text} />
-                          </div>
+                          {q.stimulus_media_position !== 'below' && <StimulusMediaDisplay question={q} />}
+                          {q.stimulus_text && (
+                            <div className="text-xs text-slate-800 leading-relaxed font-serif">
+                              <RichMathText content={q.stimulus_text} />
+                            </div>
+                          )}
+                          {q.stimulus_media_position === 'below' && <StimulusMediaDisplay question={q} />}
                         </div>
                       )}
 
