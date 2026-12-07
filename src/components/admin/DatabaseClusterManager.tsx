@@ -22,6 +22,7 @@ import {
 } from '../../lib/clusterManager';
 import { UserProfile, School } from '../../types/database';
 import { ClusterAuditModal } from './ClusterAuditModal';
+import { DatabaseBackupModal } from './DatabaseBackupModal';
 import {
   Database,
   Server,
@@ -43,7 +44,8 @@ import {
   X,
   FileCode,
   DownloadCloud,
-  Info
+  Info,
+  HardDriveDownload
 } from 'lucide-react';
 
 interface DatabaseClusterManagerProps {
@@ -57,6 +59,7 @@ export const DatabaseClusterManager: React.FC<DatabaseClusterManagerProps> = ({ 
   const [testingNodeId, setTestingNodeId] = useState<string | null>(null);
   const [syncingNodeId, setSyncingNodeId] = useState<string | null>(null);
   const [syncMessage, setSyncMessage] = useState<{ nodeId: string; msg: string; type: 'success' | 'error' } | null>(null);
+  const [isBackupModalOpen, setIsBackupModalOpen] = useState(false);
 
   // Modal States
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -492,6 +495,15 @@ export const DatabaseClusterManager: React.FC<DatabaseClusterManagerProps> = ({ 
           </div>
 
           <div className="flex flex-wrap items-center gap-3">
+            <button
+              onClick={() => setIsBackupModalOpen(true)}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs shadow-lg shadow-emerald-600/20 transition-all hover:scale-[1.02]"
+              title="Unduh seluruh database Master & Kluster menjadi file arsip .json"
+            >
+              <HardDriveDownload className="w-4 h-4" />
+              <span>Backup Database (.json)</span>
+            </button>
+
             <button
               onClick={() => { setSelectedSqlTab('master'); setIsSqlModalOpen(true); }}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-bold text-xs shadow-sm transition-all hover:border-indigo-500/50"
@@ -1248,6 +1260,12 @@ export const DatabaseClusterManager: React.FC<DatabaseClusterManagerProps> = ({ 
         schools={schools}
         onClose={() => setIsAuditModalOpen(false)}
         onTriggerAutoRepair={handleTriggerAutoRepair}
+      />
+
+      {/* Modal Backup & Pemulihan Seluruh Database */}
+      <DatabaseBackupModal
+        isOpen={isBackupModalOpen}
+        onClose={() => setIsBackupModalOpen(false)}
       />
 
     </div>

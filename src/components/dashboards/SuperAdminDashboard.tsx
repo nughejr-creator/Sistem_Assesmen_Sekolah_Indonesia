@@ -19,9 +19,11 @@ import {
   Contact2,
   RefreshCw,
   Clock,
-  Sparkles
+  Sparkles,
+  Download
 } from 'lucide-react';
 import { ResetDataModal } from './ResetDataModal';
+import { DatabaseBackupModal } from '../admin/DatabaseBackupModal';
 import { MOCK_SCHOOLS, MOCK_USERS } from '../../lib/mockData';
 import { UserRole, School, UserProfile } from '../../types/database';
 import { supabase } from '../../lib/supabase';
@@ -36,6 +38,7 @@ interface SuperAdminDashboardProps {
 
 export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onNavigateToKisiKisi, currentUser }) => {
   const [showResetModal, setShowResetModal] = useState(false);
+  const [showBackupModal, setShowBackupModal] = useState(false);
   
   // Realtime Database States
   const [schools, setSchools] = useState<School[]>(() => {
@@ -479,7 +482,18 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onNavi
           </p>
         </div>
 
-        <div className="relative z-10 flex items-center shrink-0 self-start sm:self-center">
+        <div className="relative z-10 flex flex-wrap items-center gap-2 shrink-0 self-start sm:self-center">
+          {/* Tombol Download Backup Database Lengkap */}
+          <button
+            type="button"
+            onClick={() => setShowBackupModal(true)}
+            className="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs flex items-center space-x-1.5 shadow-md border border-emerald-300/60 transition-all transform active:scale-95"
+            title="Unduh seluruh isi database (Master + Kluster + Jawaban Siswa) dalam format file .json"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>Backup Database</span>
+          </button>
+
           {/* Tombol Reset Data Super Admin (Dibuat Kompak & Proporsional) */}
           <button
             type="button"
@@ -774,6 +788,12 @@ export const SuperAdminDashboard: React.FC<SuperAdminDashboardProps> = ({ onNavi
         onResetUsers={handleResetUsers}
         onResetBlueprintAndQuestions={handleResetBlueprintAndQuestions}
         onResetAllSystemData={handleResetAllSystemData}
+      />
+
+      {/* Modal Backup & Pemulihan Seluruh Database */}
+      <DatabaseBackupModal
+        isOpen={showBackupModal}
+        onClose={() => setShowBackupModal(false)}
       />
 
     </div>

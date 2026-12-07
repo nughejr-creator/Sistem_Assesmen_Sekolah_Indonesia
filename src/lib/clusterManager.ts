@@ -931,10 +931,11 @@ FROM public.cluster_nodes;
  * Ambil seluruh baris dari sebuah tabel secara tuntas menggunakan paginasi range
  * Mengatasi batasan default 1.000 baris PostgREST agar ribuan jawaban siswa tersalin utuh
  */
-async function fetchAllRowsWithPagination(
+export async function fetchAllRowsWithPagination(
   client: SupabaseClient,
   table: string,
-  onProgress?: (msg: string) => void
+  onProgress?: (msg: string) => void,
+  onError?: (err: any) => void
 ): Promise<any[]> {
   const allRows: any[] = [];
   const pageSize = 1000;
@@ -950,6 +951,7 @@ async function fetchAllRowsWithPagination(
 
     if (error) {
       console.warn(`[Pagination Warning] Gagal membaca ${table} range ${from}-${to}:`, error.message);
+      if (onError) onError(error);
       break;
     }
 
