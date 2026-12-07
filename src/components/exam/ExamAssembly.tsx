@@ -59,6 +59,7 @@ import {
   ChevronRight
 } from 'lucide-react';
 import { generateValidUUID, toValidUUID, mergeCloudAndLocal, safeSupabaseUpsert, isObsoleteSubject } from '../../lib/syncHelper';
+import { getSupabaseClientForSchool } from '../../lib/clusterManager';
 import { RichMathText } from '../common/RichMathText';
 import { 
   isPackageArchived, 
@@ -646,6 +647,7 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
 
   // Session Form State (Jadwal Tanggal, Jam & Multi-Sekolah)
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
+  const [editingOriginalToken, setEditingOriginalToken] = useState<string | null>(null);
   const [sessionName, setSessionName] = useState('');
   const [selectedSchoolIds, setSelectedSchoolIds] = useState<string[]>([]);
   const [sessionSchoolSearch, setSessionSchoolSearch] = useState('');
@@ -918,9 +920,17 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
     }
   };
 
+  const formatLocalDateInput = (d: Date) => {
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  };
+
   // Open session modal for specific package (Create Mode)
   const handleOpenSessionModal = (pkg: ExamPackage) => {
     setEditingSessionId(null);
+    setEditingOriginalToken(null);
     setSelectedPackageForSession(pkg);
     setSessionName(`Sesi Ujian - ${pkg.title}`);
     generateNewToken();
@@ -933,7 +943,7 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
     const matchingSchools = schools.filter(s => s.level === pkg.level);
     setSelectedSchoolIds(matchingSchools.map(s => s.id));
 
-    const todayStr = new Date().toISOString().split('T')[0];
+    const todayStr = formatLocalDateInput(new Date());
     setSessionStartDate(todayStr);
     setSessionEndDate(todayStr);
     setSessionStartTime('08:00');
@@ -945,6 +955,7 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
   // Open session modal for editing schedule (Edit Mode)
   const handleOpenEditSessionModal = (session: ExamSession, relatedSchools: School[]) => {
     setEditingSessionId(session.id);
+    setEditingOriginalToken((session.token_code || '').trim().toUpperCase());
     const pkg = session.package || packages.find(p => p.id === session.package_id) || null;
     setSelectedPackageForSession(pkg);
     setSessionName(session.session_name);
@@ -956,14 +967,14 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
 
     if (session.start_time) {
       const sDate = new Date(session.start_time);
-      setSessionStartDate(sDate.toISOString().split('T')[0]);
+      setSessionStartDate(formatLocalDateInput(sDate));
       const sH = String(sDate.getHours()).padStart(2, '0');
       const sM = String(sDate.getMinutes()).padStart(2, '0');
       setSessionStartTime(`${sH}:${sM}`);
     }
     if (session.end_time) {
       const eDate = new Date(session.end_time);
-      setSessionEndDate(eDate.toISOString().split('T')[0]);
+      setSessionEndDate(formatLocalDateInput(eDate));
       const eH = String(eDate.getHours()).padStart(2, '0');
       const eM = String(eDate.getMinutes()).padStart(2, '0');
       setSessionEndTime(`${eH}:${eM}`);
@@ -1201,14 +1212,17 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
     const startISO = startDateTime.toISOString();
     const endISO = endDateTime.toISOString();
     const cleanToken = tokenCode.trim().toUpperCase();
+    const originalToken = (editingOriginalToken || cleanToken).trim().toUpperCase();
     const validPkgId = toValidUUID(selectedPackageForSession.id);
+    const uniqueSelectedSchoolIds = Array.from(new Set(selectedSchoolIds.map(id => toValidUUID(id))));
 
     // Proteksi Kolisi Token: Cegah pembuatan 2 sesi aktif dengan token yang sama di sekolah yang sama
-    if (!editingSessionId) {
-      const tokenConflict = sessions.find(s => 
+    if (!editingSessionId || cleanToken !== originalToken) {
+      const tokenConflict = sessions.find(s =>
+        (!editingSessionId || (s.token_code || '').trim().toUpperCase() !== originalToken) &&
         (s.token_code || '').trim().toUpperCase() === cleanToken &&
         s.is_active &&
-        selectedSchoolIds.some(schId => toValidUUID(schId) === s.school_id)
+        uniqueSelectedSchoolIds.includes(toValidUUID(s.school_id))
       );
       if (tokenConflict) {
         notify(`Token "${cleanToken}" sudah aktif digunakan oleh sesi "${tokenConflict.session_name}". Silakan acak atau gunakan kode token lain.`);
@@ -1218,57 +1232,194 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
 
     try {
       if (editingSessionId) {
-        // Edit mode: re-insert or update rows for each selected school sharing this token
-        await supabase.from('exam_sessions').delete().eq('token_code', cleanToken);
+        // Edit mode: Update IN-PLACE untuk menjaga session.id (UUID) lama agar riwayat student_attempts/answers tidak terhapus/orphan!
+        const { data: dbExistingRows, error: fetchErr } = await supabase
+          .from('exam_sessions')
+          .select('*')
+          .eq('token_code', originalToken);
 
-        const updatedItems: ExamSession[] = [];
-        for (const schId of selectedSchoolIds) {
-          const sch = schools.find(s => s.id === schId) || schools[0];
-          const newId = generateValidUUID();
-          const newSes: ExamSession = {
-            id: newId,
-            package_id: validPkgId,
-            package: selectedPackageForSession,
-            school_id: toValidUUID(schId),
-            school: sch,
-            session_name: sessionName,
-            token_code: cleanToken,
-            start_time: startISO,
-            end_time: endISO,
-            is_active: true,
-            created_at: new Date().toISOString()
-          };
-          updatedItems.push(newSes);
+        const localMatchingRows = sessions.filter(
+          s => (s.token_code || '').trim().toUpperCase() === originalToken
+        );
+        const sourceRows: any[] = (!fetchErr && dbExistingRows && dbExistingRows.length > 0)
+          ? dbExistingRows
+          : localMatchingRows;
 
-          await safeSupabaseUpsert('exam_sessions', {
-            id: newId,
-            package_id: validPkgId,
-            school_id: toValidUUID(schId),
-            session_name: newSes.session_name,
-            token_code: cleanToken,
-            start_time: startISO,
-            end_time: endISO,
-            is_active: true
-          });
+        const existingBySchool = new Map<string, any>();
+        for (const row of sourceRows) {
+          const normSch = toValidUUID(row.school_id);
+          const prev = existingBySchool.get(normSch);
+          if (!prev || row.id === editingSessionId) {
+            existingBySchool.set(normSch, row);
+          }
         }
 
-        const remaining = sessions.filter(s => s.token_code !== cleanToken);
-        const allUpdated = [...updatedItems, ...remaining];
+        const selectedSet = new Set(uniqueSelectedSchoolIds);
+        const keptRows: any[] = [];
+        const addedSchoolIds: string[] = [];
+
+        for (const normSchId of uniqueSelectedSchoolIds) {
+          const ex = existingBySchool.get(normSchId);
+          if (ex) {
+            keptRows.push(ex);
+          } else {
+            addedSchoolIds.push(normSchId);
+          }
+        }
+
+        const removedRows: any[] = [];
+        for (const [normSchId, ex] of existingBySchool.entries()) {
+          if (!selectedSet.has(normSchId)) {
+            removedRows.push(ex);
+          }
+        }
+
+        // 1. Update in-place baris sesi yang tetap dipilih (ID tetap sama -> NO CASCADE DELETE, NO ORPHAN)
+        const updatedItems: ExamSession[] = [];
+        if (keptRows.length > 0) {
+          const keptIds = keptRows.map(r => r.id);
+          const { error: updErr } = await (supabase
+            .from('exam_sessions') as any)
+            .update({
+              session_name: sessionName,
+              token_code: cleanToken,
+              start_time: startISO,
+              end_time: endISO,
+              is_active: true
+            })
+            .in('id', keptIds);
+
+          if (updErr) {
+            throw updErr;
+          }
+
+          for (const ex of keptRows) {
+            const normSch = toValidUUID(ex.school_id);
+            const sch = schools.find(s => toValidUUID(s.id) === normSch) || ex.school || schools[0];
+            updatedItems.push({
+              ...ex,
+              package_id: ex.package_id || validPkgId,
+              package: selectedPackageForSession,
+              school_id: normSch,
+              school: sch,
+              session_name: sessionName,
+              token_code: cleanToken,
+              start_time: startISO,
+              end_time: endISO,
+              is_active: true
+            });
+          }
+        }
+
+        // 2. Tambahkan baris baru HANYA untuk sekolah yang baru dicentang
+        if (addedSchoolIds.length > 0) {
+          const newPayloads: any[] = [];
+          for (const normSchId of addedSchoolIds) {
+            const sch = schools.find(s => toValidUUID(s.id) === normSchId) || schools[0];
+            const newId = generateValidUUID();
+            const nowISO = new Date().toISOString();
+            const newSes: ExamSession = {
+              id: newId,
+              package_id: validPkgId,
+              package: selectedPackageForSession,
+              school_id: normSchId,
+              school: sch,
+              session_name: sessionName,
+              token_code: cleanToken,
+              start_time: startISO,
+              end_time: endISO,
+              is_active: true,
+              created_at: nowISO
+            };
+            updatedItems.push(newSes);
+            newPayloads.push({
+              id: newId,
+              package_id: validPkgId,
+              school_id: normSchId,
+              session_name: sessionName,
+              token_code: cleanToken,
+              start_time: startISO,
+              end_time: endISO,
+              is_active: true
+            });
+          }
+          const addRes = await safeSupabaseUpsert('exam_sessions', newPayloads);
+          if (!addRes.success) {
+            throw addRes.error || new Error('Gagal menambahkan sekolah baru ke sesi.');
+          }
+        }
+
+        // 3. Penanganan aman untuk sekolah yang dihapus centangnya:
+        //    Cegah DELETE jika sudah ada student_attempts di Master maupun Shard -> nonaktifkan saja agar nilai tetap utuh.
+        const preservedRemovedItems: ExamSession[] = [];
+        for (const rem of removedRows) {
+          let hasAttempts = false;
+          try {
+            const { count: masterCount } = await supabase
+              .from('student_attempts')
+              .select('id', { count: 'exact', head: true })
+              .eq('session_id', rem.id);
+            if ((masterCount || 0) > 0) hasAttempts = true;
+
+            if (!hasAttempts) {
+              const shardClient = getSupabaseClientForSchool(rem.school_id);
+              if (shardClient && shardClient !== supabase) {
+                const { count: shardCount } = await shardClient
+                  .from('student_attempts')
+                  .select('id', { count: 'exact', head: true })
+                  .eq('session_id', rem.id);
+                if ((shardCount || 0) > 0) hasAttempts = true;
+              }
+            }
+          } catch (checkErr) {
+            // Jika gagal memeriksa, anggap punya attempts demi keamanan agar tidak memicu cascade delete
+            hasAttempts = true;
+          }
+
+          if (hasAttempts) {
+            await (supabase
+              .from('exam_sessions') as any)
+              .update({ is_active: false })
+              .eq('id', rem.id);
+            const normSch = toValidUUID(rem.school_id);
+            const sch = schools.find(s => toValidUUID(s.id) === normSch) || rem.school || schools[0];
+            preservedRemovedItems.push({
+              ...rem,
+              package_id: rem.package_id || validPkgId,
+              package: selectedPackageForSession,
+              school_id: normSch,
+              school: sch,
+              is_active: false
+            });
+          } else {
+            await supabase.from('exam_sessions').delete().eq('id', rem.id);
+          }
+        }
+
+        const remaining = sessions.filter(
+          s => (s.token_code || '').trim().toUpperCase() !== originalToken
+        );
+        const allUpdated = [...updatedItems, ...preservedRemovedItems, ...remaining];
         setSessions(allUpdated);
         try { localStorage.setItem(SES_STORAGE_KEY, JSON.stringify(allUpdated)); } catch (e) {}
 
-        notify(`Jadwal sesi dan token "${cleanToken}" berhasil diperbarui untuk ${selectedSchoolIds.length} sekolah!`);
+        if (preservedRemovedItems.length > 0) {
+          notify(`Jadwal "${cleanToken}" diperbarui (${updatedItems.length} sekolah). ${preservedRemovedItems.length} sekolah yang dilepas tetap disimpan nonaktif karena sudah memiliki nilai siswa.`);
+        } else {
+          notify(`Jadwal sesi "${cleanToken}" berhasil diperbarui (tanpa mengubah ID sesi) untuk ${uniqueSelectedSchoolIds.length} sekolah!`);
+        }
       } else {
         // Create mode: insert for each selected school
         const newSessionItems: ExamSession[] = [];
-        for (const schId of selectedSchoolIds) {
-          const sch = schools.find(s => s.id === schId) || schools[0];
+        const newPayloads: any[] = [];
+        for (const schId of uniqueSelectedSchoolIds) {
+          const sch = schools.find(s => toValidUUID(s.id) === schId) || schools[0];
           const newId = generateValidUUID();
           const newSes: ExamSession = {
             id: newId,
             package_id: validPkgId,
             package: selectedPackageForSession,
-            school_id: toValidUUID(schId),
+            school_id: schId,
             school: sch,
             session_name: sessionName,
             token_code: cleanToken,
@@ -1278,11 +1429,10 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
             created_at: new Date().toISOString()
           };
           newSessionItems.push(newSes);
-
-          await safeSupabaseUpsert('exam_sessions', {
+          newPayloads.push({
             id: newId,
             package_id: validPkgId,
-            school_id: toValidUUID(schId),
+            school_id: schId,
             session_name: newSes.session_name,
             token_code: cleanToken,
             start_time: startISO,
@@ -1291,13 +1441,20 @@ export const ExamAssembly: React.FC<ExamAssemblyProps> = ({ currentUser, initial
           });
         }
 
+        const createRes = await safeSupabaseUpsert('exam_sessions', newPayloads);
+        if (!createRes.success) {
+          throw createRes.error || new Error('Gagal menyimpan sesi baru.');
+        }
+
         const allUpdated = [...newSessionItems, ...sessions];
         setSessions(allUpdated);
         try { localStorage.setItem(SES_STORAGE_KEY, JSON.stringify(allUpdated)); } catch (e) {}
 
-        notify(`Sesi ujian berhasil diterbitkan untuk ${selectedSchoolIds.length} sekolah! Token: ${cleanToken}`);
+        notify(`Sesi ujian berhasil diterbitkan untuk ${uniqueSelectedSchoolIds.length} sekolah! Token: ${cleanToken}`);
       }
 
+      setEditingSessionId(null);
+      setEditingOriginalToken(null);
       setShowCreateSessionModal(false);
     } catch (err) {
       notify('Terjadi kesalahan saat menyimpan sesi ujian.');
