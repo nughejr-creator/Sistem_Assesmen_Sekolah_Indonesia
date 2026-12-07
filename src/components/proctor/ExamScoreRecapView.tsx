@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import * as XLSX from 'xlsx';
 import { School, UserProfile, ExamSession, StudentAttempt, QuestionBankItem } from '../../types/database';
 import { MOCK_USERS, MOCK_EXAM_SESSION, MOCK_QUESTION_BANK } from '../../lib/mockData';
 import { supabase } from '../../lib/supabase';
@@ -622,76 +623,147 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
     };
   }, [subjectColumns, filteredAndSortedRows, kktpThreshold]);
 
-  // Ekspor Excel (CSV Matriks Leger Resmi)
-  const exportToMatrixCSV = () => {
-    const headerCols = ['No', 'NISN', 'Nama Siswa', 'Kelas'];
-    subjectColumns.forEach(sc => {
-      headerCols.push(`"${sc.name} (${sc.code})"`);
-    });
-    headerCols.push('Total Skor', 'Rata-rata', 'Status KKTP');
+  // Ekspor Excel (.xlsx Matriks Leger Resmi — persis format Cetak PDF)
+  const exportToMatrixExcel = () => {
+    try {
+      const districtName = school.regency_city?.toUpperCase() || school.district?.toUpperCase() || 'SUMEDANG';
+      const sessionTitle = activeSession ? activeSession.session_name : 'REKAP GABUNGAN SEMUA MAPEL';
+      const dateStr = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
 
-    const csvRows = [headerCols.join(',')];
-
-    // Baris Siswa
-    filteredAndSortedRows.forEach(row => {
-      const studentCols = [
-        row.no,
-        `"${row.nisn}"`,
-        `"${row.name}"`,
-        `"${row.grade_class}"`
+      const headerCols = [
+        'NO.',
+        'NAMA LENGKAP SISWA',
+        'NISN',
+        'KELAS',
+        ...subjectColumns.map(sc => `${sc.code} (${sc.name})`),
+        'TOTAL',
+        'RATA-RATA',
+        `KETUNTASAN (KKTP ${kktpThreshold})`
       ];
 
-      subjectColumns.forEach(sc => {
-        const score = row.nilai_mapel[sc.id];
-        studentCols.push(score !== null ? String(score) : '"-"');
+      const totalCols = headerCols.length;
+      const aoa: any[][] = [
+        [`PEMERINTAH KABUPATEN/KOTA ${districtName}`],
+        ['DINAS PENDIDIKAN DAN KEBUDAYAAN'],
+        [school.name.toUpperCase()],
+        [`NPSN: ${school.npsn || '-'} • Jenjang: ${school.level || 'SD'}`],
+        [''],
+        [`LEGER REKAPITULASI NILAI ASESMEN: ${sessionTitle.toUpperCase()}`],
+        [`Batas Ketercapaian (KKTP): ${kktpThreshold} | Tanggal Ekspor: ${dateStr}`],
+        [''],
+        headerCols
+      ];
+
+      // Baris Siswa (urutan kolom persis sama dengan Cetak PDF)
+      filteredAndSortedRows.forEach(row => {
+        const subjectScores = subjectColumns.map(sc => {
+          const score = row.nilai_mapel[sc.id];
+          return score !== null && score !== undefined ? score : '-';
+        });
+        const statusText = row.completed_count > 0
+          ? (row.isPassed ? 'Tuntas' : 'Belum Tuntas')
+          : 'Belum Ujian';
+
+        aoa.push([
+          row.no,
+          row.name,
+          String(row.nisn || '-'),
+          row.grade_class || '-',
+          ...subjectScores,
+          row.total_skor > 0 ? row.total_skor : '-',
+          row.rata_rata > 0 ? row.rata_rata : '-',
+          statusText
+        ]);
       });
 
-      studentCols.push(
-        row.total_skor > 0 ? String(row.total_skor) : '"-"',
-        row.rata_rata > 0 ? String(row.rata_rata) : '"-"',
-        `"${row.isPassed && row.completed_count > 0 ? 'Tuntas' : 'Belum Tuntas'}"`
-      );
+      // Baris Agregasi Statistik Kelas (Rata-Rata, Tertinggi, Terendah)
+      const passRateText = columnAggregations.completedStudentsCount > 0
+        ? `${Math.round((columnAggregations.totalPassedStudents / columnAggregations.completedStudentsCount) * 100)}% Tuntas`
+        : '-';
 
-      csvRows.push(studentCols.join(','));
-    });
+      aoa.push([
+        '', '', '', 'RATA-RATA KELAS:',
+        ...subjectColumns.map(sc => {
+          const val = columnAggregations.bySubject[sc.id]?.avg || 0;
+          return val > 0 ? val : '-';
+        }),
+        '-',
+        columnAggregations.overallClassAvg > 0 ? columnAggregations.overallClassAvg : '-',
+        passRateText
+      ]);
 
-    // Baris Agregasi: Rata-rata Kelas
-    const avgCols = ['""', '""', '"RATA-RATA KELAS"', '""'];
-    subjectColumns.forEach(sc => {
-      const val = columnAggregations.bySubject[sc.id]?.avg || 0;
-      avgCols.push(val > 0 ? String(val) : '"-"');
-    });
-    avgCols.push('""', String(columnAggregations.overallClassAvg), '""');
-    csvRows.push(avgCols.join(','));
+      aoa.push([
+        '', '', '', 'NILAI TERTINGGI:',
+        ...subjectColumns.map(sc => {
+          const val = columnAggregations.bySubject[sc.id]?.max || 0;
+          return val > 0 ? val : '-';
+        }),
+        '-',
+        columnAggregations.overallMaxAvg > 0 ? columnAggregations.overallMaxAvg : '-',
+        'Skor Maksimum'
+      ]);
 
-    // Baris Agregasi: Nilai Tertinggi
-    const maxCols = ['""', '""', '"NILAI TERTINGGI"', '""'];
-    subjectColumns.forEach(sc => {
-      const val = columnAggregations.bySubject[sc.id]?.max || 0;
-      maxCols.push(val > 0 ? String(val) : '"-"');
-    });
-    maxCols.push('""', String(columnAggregations.overallMaxAvg), '""');
-    csvRows.push(maxCols.join(','));
+      aoa.push([
+        '', '', '', 'NILAI TERENDAH:',
+        ...subjectColumns.map(sc => {
+          const val = columnAggregations.bySubject[sc.id]?.min || 0;
+          return val > 0 ? val : '-';
+        }),
+        '-',
+        columnAggregations.overallMinAvg > 0 ? columnAggregations.overallMinAvg : '-',
+        'Skor Terendah'
+      ]);
 
-    // Baris Agregasi: Nilai Terendah
-    const minCols = ['""', '""', '"NILAI TERENDAH"', '""'];
-    subjectColumns.forEach(sc => {
-      const val = columnAggregations.bySubject[sc.id]?.min || 0;
-      minCols.push(val > 0 ? String(val) : '"-"');
-    });
-    minCols.push('""', String(columnAggregations.overallMinAvg), '""');
-    csvRows.push(minCols.join(','));
+      // Tanda Tangan Resmi (Kepala Sekolah & Proktor)
+      const rightSigCol = Math.max(4, totalCols - 3);
+      const makeSigRow = (leftText: string, rightText: string) => {
+        const r = Array(totalCols).fill('');
+        r[1] = leftText;
+        r[rightSigCol] = rightText;
+        return r;
+      };
 
-    const bom = '\uFEFF';
-    const blob = new Blob([bom + csvRows.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const sessionLabel = activeSession ? activeSession.session_name.replace(/\s+/g, '_') : 'Rekap_Gabungan_Semua_Mapel';
-    link.setAttribute('download', `Leger_Nilai_${sessionLabel}_${school.name.replace(/\s+/g, '_')}.csv`);
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
+      aoa.push(['']);
+      aoa.push(makeSigRow('Mengetahui,', `${school.regency_city || school.district || 'Sumedang'}, ${dateStr}`));
+      aoa.push(makeSigRow(`Kepala Sekolah ${school.name}`, 'Guru Kelas / Proktor Pelaksana,'));
+      aoa.push(['']);
+      aoa.push(['']);
+      aoa.push(['']);
+      aoa.push(makeSigRow(school.principal_name || 'Aep Yayat, S.Pd.SD.', '( .................................................... )'));
+      aoa.push(makeSigRow(`NIP: ${school.principal_nip || '19750812 200003 2 004'}`, 'NIP: ................................................'));
+
+      const ws = XLSX.utils.aoa_to_sheet(aoa);
+      const lastColIdx = Math.max(5, totalCols - 1);
+      ws['!merges'] = [
+        { s: { r: 0, c: 0 }, e: { r: 0, c: lastColIdx } },
+        { s: { r: 1, c: 0 }, e: { r: 1, c: lastColIdx } },
+        { s: { r: 2, c: 0 }, e: { r: 2, c: lastColIdx } },
+        { s: { r: 3, c: 0 }, e: { r: 3, c: lastColIdx } },
+        { s: { r: 5, c: 0 }, e: { r: 5, c: lastColIdx } },
+        { s: { r: 6, c: 0 }, e: { r: 6, c: lastColIdx } }
+      ];
+
+      ws['!cols'] = [
+        { wch: 6 },  // NO
+        { wch: 32 }, // NAMA
+        { wch: 16 }, // NISN
+        { wch: 12 }, // KELAS
+        ...subjectColumns.map(() => ({ wch: 18 })),
+        { wch: 12 }, // TOTAL
+        { wch: 13 }, // RATA-RATA
+        { wch: 22 }  // KETUNTASAN
+      ];
+
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Leger_Nilai');
+
+      const sessionLabel = activeSession ? activeSession.session_name.replace(/\s+/g, '_') : 'Rekap_Gabungan_Semua_Mapel';
+      const fileName = `Leger_Nilai_${sessionLabel}_${school.name.replace(/\s+/g, '_')}.xlsx`;
+      XLSX.writeFile(wb, fileName);
+    } catch (err) {
+      console.error('Export Excel failed:', err);
+      alert('Gagal mengekspor file Excel (.xlsx). Silakan coba lagi.');
+    }
   };
 
   return (
@@ -719,7 +791,7 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
                 {defaultPrintMode ? 'Cetak Leger & Transkrip Nilai Kelas' : 'Rekapitulasi Nilai & Leger Siswa'}
               </h2>
               <p className="text-xs text-slate-500">
-                Pusat pengolahan matriks nilai multi-mapel, agregasi kelas, ekspor Excel (CSV), dan cetak leger resmi berstandar dinas.
+                Pusat pengolahan matriks nilai multi-mapel, agregasi kelas, ekspor Excel (.xlsx), dan cetak leger resmi berstandar dinas.
               </p>
             </div>
           </div>
@@ -750,12 +822,12 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
 
           <button
             type="button"
-            onClick={exportToMatrixCSV}
+            onClick={exportToMatrixExcel}
             className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 transition-colors shadow-sm"
-            title="Download Matriks Leger dalam format file CSV / Excel"
+            title="Download Matriks Leger dalam format file Microsoft Excel (.xlsx)"
           >
             <FileSpreadsheet className="w-4 h-4" />
-            <span>Export Leger (CSV)</span>
+            <span>Export Leger (Excel)</span>
           </button>
 
           <button
