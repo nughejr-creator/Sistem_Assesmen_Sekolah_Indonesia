@@ -228,6 +228,15 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
             const backup = JSON.parse(raw);
             if (!backup?.attemptId || !backup?.answers) continue;
 
+            // Abaikan & bersihkan backup lama (> 24 jam) agar tidak menimpa sesi ujian baru
+            if (backup.submittedAt) {
+              const ageMs = Date.now() - new Date(backup.submittedAt).getTime();
+              if (!Number.isNaN(ageMs) && ageMs > 24 * 60 * 60 * 1000) {
+                try { localStorage.removeItem(bKey); } catch (e) {}
+                continue;
+              }
+            }
+
             const attIdUuid = toValidUUID(backup.attemptId);
             // Cek status attempt di target node atau Hub
             const checkClients = Array.from(new Set([targetClient, primarySupabase, backupSupabase]));
@@ -250,6 +259,33 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
             // Jika cloud tidak punya record completed yang valid, lakukan pemulihan otomatis
             const needsRecovery = !cloudRow || cloudRow.status !== 'completed' || (cloudRow.answered_count || 0) === 0;
             if (!needsRecovery) continue;
+
+            const sessionUuid = backup.sessionId
+              ? toValidUUID(backup.sessionId)
+              : (cloudRow?.session_id || null);
+            const fallbackTotalQ = cloudRow?.total_questions;
+
+            // Wajib memiliki sessionUuid yang pasti milik backup ini; jangan pernah menebak dari sesi terbaru
+            if (!sessionUuid) continue;
+
+            // Pastikan tidak menimpa attempt sesi baru yang started_at-nya lebih baru daripada waktu submit backup
+            const { data: sessionAttempt } = await targetClient
+              .from('student_attempts')
+              .select('id, started_at, status')
+              .eq('student_id', studentUuid)
+              .eq('session_id', sessionUuid)
+              .maybeSingle();
+
+            if (
+              sessionAttempt &&
+              sessionAttempt.id !== attIdUuid &&
+              backup.submittedAt &&
+              sessionAttempt.started_at &&
+              new Date(sessionAttempt.started_at).getTime() > new Date(backup.submittedAt).getTime()
+            ) {
+              try { localStorage.removeItem(bKey); } catch (e) {}
+              continue;
+            }
 
             // Ambil scoreMap dari graded cache jika tersedia
             const scoreMap: Record<string, number> = { ...(backup.scoreMap || {}) };
@@ -282,27 +318,6 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
 
             if (answerPayloads.length > 0) {
               await safeSupabaseUpsert('student_answers', answerPayloads, schoolIdResolved);
-            }
-
-            let sessionUuid = backup.sessionId
-              ? toValidUUID(backup.sessionId)
-              : (cloudRow?.session_id || null);
-            let fallbackTotalQ = cloudRow?.total_questions;
-
-            if (!sessionUuid) {
-              for (const cl of checkClients) {
-                const { data: workingRows } = await cl
-                  .from('student_attempts')
-                  .select('id, session_id, total_questions')
-                  .eq('student_id', studentUuid)
-                  .order('started_at', { ascending: false })
-                  .limit(1);
-                if (workingRows && workingRows.length > 0 && workingRows[0]?.session_id) {
-                  sessionUuid = workingRows[0].session_id;
-                  fallbackTotalQ = fallbackTotalQ || workingRows[0].total_questions;
-                  break;
-                }
-              }
             }
 
             if (sessionUuid) {
