@@ -20,7 +20,7 @@ import {
   primarySupabase,
   backupSupabase
 } from '../../lib/supabase';
-import { getSupabaseClientForSchool, isFailoverActive } from '../../lib/clusterManager';
+import { getSupabaseClientForSchool, isFailoverActive, ensureClusterNodesReady } from '../../lib/clusterManager';
 import { toValidUUID, isStudentDataLocked, fetchStudentDataLockFromCloud, fetchSchoolAttemptsAcrossNodes } from '../../lib/syncHelper';
 import { ImportExcelModal } from './ImportExcelModal';
 import { ExamCardPrintModal } from './ExamCardPrintModal';
@@ -275,6 +275,7 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
 
     const fetchCloudProctorData = async () => {
       try {
+        await ensureClusterNodesReady(2000);
         const clusterClient = getSupabaseClientForSchool(school.id);
         const validSchoolId = school.id ? toValidUUID(school.id) : null;
 

@@ -1029,6 +1029,46 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
     setIsAutosaving(true);
     try {
       const clusterClient = getSupabaseClientForSchool(student.school_id);
+      // 1. Update progress / pastikan student_attempts sudah ada di server (mencegah gagal FK jika sempat lost koneksi saat start)
+      const sourceAnswers = answersSnapshot || answers;
+      const currentAnsweredCount = Object.values(sourceAnswers).filter(
+        a => (a.selected_option_ids && a.selected_option_ids.length > 0) || (a.answer_text && a.answer_text.trim().length > 0)
+      ).length;
+
+      let resolvedAttId = toValidUUID(activeAttemptId);
+      const { data: updatedAttempt } = await clusterClient
+        .from('student_attempts')
+        .update({
+          answered_count: currentAnsweredCount,
+          total_questions: questions.length
+        })
+        .eq('id', resolvedAttId)
+        .select('id, status, final_score')
+        .maybeSingle();
+
+      if (updatedAttempt && updatedAttempt.status === 'completed' && !isSelfSubmittingRef.current) {
+        handleForceComplete(updatedAttempt);
+        return;
+      }
+
+      if (!updatedAttempt) {
+        const ensureAttRes = await safeSupabaseUpsert('student_attempts', {
+          id: resolvedAttId,
+          student_id: toValidUUID(student.id),
+          session_id: activeSession ? toValidUUID(activeSession.id) : toValidUUID('00000000-0000-0000-0000-000000000001'),
+          school_id: schoolIdResolved,
+          answered_count: currentAnsweredCount,
+          total_questions: questions.length,
+          started_at: new Date().toISOString(),
+          status: 'working'
+        }, student.school_id);
+        if (ensureAttRes.resolvedId && ensureAttRes.resolvedId !== resolvedAttId) {
+          resolvedAttId = ensureAttRes.resolvedId;
+          setActiveAttemptId(resolvedAttId);
+        }
+      }
+
+      // 2. Batch upsert seluruh antrean jawaban setelah student_attempts dipastikan ada
       const batchAnswers = pendingKeys.map(qId => {
         const ans = currentPending[qId];
         const matchedQ = questions.find(q => q.id === ans.question_id);
@@ -1036,7 +1076,7 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
 
         return {
           id: toValidUUID(ans.id),
-          attempt_id: toValidUUID(activeAttemptId),
+          attempt_id: resolvedAttId,
           question_id: toValidUUID(ans.question_id),
           selected_option_ids: ans.selected_option_ids || [],
           answer_text: ans.answer_text || null,
@@ -1045,28 +1085,7 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         };
       });
 
-      // 1. Batch upsert seluruh antrean jawaban dalam 1 payload (super cepat & hemat jaringan)
       await safeSupabaseUpsert('student_answers', batchAnswers, student.school_id);
-
-      // Update student_attempts progress ke database kluster & ambil status terbaru (Action Intercept)
-      const sourceAnswers = answersSnapshot || answers;
-      const currentAnsweredCount = Object.values(sourceAnswers).filter(
-        a => (a.selected_option_ids && a.selected_option_ids.length > 0) || (a.answer_text && a.answer_text.trim().length > 0)
-      ).length;
-
-      const { data: updatedAttempt } = await clusterClient
-        .from('student_attempts')
-        .update({
-          answered_count: currentAnsweredCount,
-          total_questions: questions.length
-        })
-        .eq('id', toValidUUID(activeAttemptId))
-        .select('status, final_score')
-        .maybeSingle();
-
-      if (updatedAttempt && updatedAttempt.status === 'completed' && !isSelfSubmittingRef.current) {
-        handleForceComplete(updatedAttempt);
-      }
     } catch (e) {
       console.warn('Autosave sync warning:', e);
     } finally {
@@ -1305,13 +1324,6 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         }));
       } catch (e) {}
 
-      // 1. Batch upsert seluruh butir jawaban siswa ke target node (dan verifikasi hasilnya!)
-      let answersSavedToCloud = answerRecordsToUpsert.length === 0;
-      if (answerRecordsToUpsert.length > 0) {
-        const ansRes = await safeSupabaseUpsert('student_answers', answerRecordsToUpsert, schoolIdResolved);
-        answersSavedToCloud = ansRes.success;
-      }
-
       const attemptPayload = {
         id: toValidUUID(activeAttemptId),
         student_id: toValidUUID(student.id),
@@ -1324,11 +1336,42 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         total_questions: questions.length
       };
 
-      // 2. Simpan status selesai ke target (Shard Kluster / Hub Aktif) dengan resolusi konflik unik otomatis
-      const finishRes = await safeSupabaseUpsert('student_attempts', attemptPayload, schoolIdResolved);
+      // 1. Simpan/pastikan induk student_attempts terlebih dahulu (wajib sebelum student_answers karena foreign key)
+      let finishRes = await safeSupabaseUpsert('student_attempts', attemptPayload, schoolIdResolved);
+      if (!finishRes.success && activeSession && schoolIdResolved) {
+        // Jika session_id lama sudah diganti di Master, cari session_id aktif terbaru milik sekolah
+        try {
+          const { data: latestSessions } = await supabase
+            .from('exam_sessions')
+            .select('id, package_id, token_code, is_active')
+            .eq('school_id', schoolIdResolved)
+            .eq('is_active', true);
+          const replacementSess = (latestSessions || []).find(
+            (s: any) =>
+              (activeSession.package_id && s.package_id === activeSession.package_id) ||
+              (activeSession.token_code && s.token_code === activeSession.token_code)
+          );
+          if (replacementSess?.id && replacementSess.id !== attemptPayload.session_id) {
+            attemptPayload.session_id = replacementSess.id;
+            finishRes = await safeSupabaseUpsert('student_attempts', attemptPayload, schoolIdResolved);
+          }
+        } catch (lookupErr) {}
+      }
+
       let attemptSavedToCloud = finishRes.success;
       const finalResolvedAttemptId = finishRes.resolvedId || attemptPayload.id;
       const mirrorPayload = { ...attemptPayload, id: finalResolvedAttemptId };
+
+      // 2. Setelah induk student_attempts terdaftar, baru batch upsert seluruh butir jawaban siswa memakai finalResolvedAttemptId
+      const adjustedAnswerRecords = answerRecordsToUpsert.map(a => ({
+        ...a,
+        attempt_id: finalResolvedAttemptId
+      }));
+      let answersSavedToCloud = adjustedAnswerRecords.length === 0;
+      if (adjustedAnswerRecords.length > 0) {
+        const ansRes = await safeSupabaseUpsert('student_answers', adjustedAnswerRecords, schoolIdResolved);
+        answersSavedToCloud = ansRes.success;
+      }
 
       const clusterClient = getSupabaseClientForSchool(schoolIdResolved);
 
@@ -1353,22 +1396,21 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         return false;
       };
 
-      // 3. Jika gagal kirim jawaban/attempt ke target utama, coba fallback ke Hub cadangan/utama secara otomatis
-      if (!answersSavedToCloud || !attemptSavedToCloud) {
+      // 3. Jika gagal kirim attempt/jawaban ke target utama, coba fallback ke Hub cadangan/utama (tetap student_attempts dulu!)
+      if (!attemptSavedToCloud || !answersSavedToCloud) {
         const fallbackHub = isFailoverActive() ? primarySupabase : backupSupabase;
         const retryTargets = Array.from(new Set([backupSupabase, primarySupabase, fallbackHub]))
           .filter(cl => cl !== clusterClient);
 
         for (const retryClient of retryTargets) {
           try {
-            if (!answersSavedToCloud && answerRecordsToUpsert.length > 0) {
-              const adjustedAnswers = answerRecordsToUpsert.map(a => ({ ...a, attempt_id: finalResolvedAttemptId }));
-              const { error: rAnsErr } = await retryClient.from('student_answers').upsert(adjustedAnswers);
-              if (!rAnsErr) answersSavedToCloud = true;
-            }
             if (!attemptSavedToCloud) {
               const okAtt = await upsertAttemptWithConflictSafe(retryClient, mirrorPayload);
               if (okAtt) attemptSavedToCloud = true;
+            }
+            if (attemptSavedToCloud && !answersSavedToCloud && adjustedAnswerRecords.length > 0) {
+              const { error: rAnsErr } = await retryClient.from('student_answers').upsert(adjustedAnswerRecords);
+              if (!rAnsErr) answersSavedToCloud = true;
             }
             if (answersSavedToCloud && attemptSavedToCloud) break;
           } catch (retryEx) {}
@@ -1426,6 +1468,7 @@ export const CbtExamArena: React.FC<CbtExamArenaProps> = ({
         const calculated = examScore || 80;
         localStorage.setItem(`sasi_cbt_submitted_backup_${student.id}_${activeAttemptId}`, JSON.stringify({
           attemptId: activeAttemptId,
+          sessionId: activeSession?.id,
           submittedAt: new Date().toISOString(),
           finalScore: calculated,
           answers

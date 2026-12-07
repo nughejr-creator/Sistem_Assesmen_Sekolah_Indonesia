@@ -3,7 +3,7 @@ import * as XLSX from 'xlsx';
 import { School, UserProfile, ExamSession, StudentAttempt, QuestionBankItem } from '../../types/database';
 import { MOCK_USERS, MOCK_EXAM_SESSION, MOCK_QUESTION_BANK } from '../../lib/mockData';
 import { supabase } from '../../lib/supabase';
-import { getSupabaseClientForSchool } from '../../lib/clusterManager';
+import { getSupabaseClientForSchool, ensureClusterNodesReady } from '../../lib/clusterManager';
 import { toValidUUID, fetchSchoolAttemptsAcrossNodes } from '../../lib/syncHelper';
 import { StudentAnswerReviewModal } from './StudentAnswerReviewModal';
 import { StudentTranscriptModal, SubjectScoreItem } from './StudentTranscriptModal';
@@ -167,6 +167,7 @@ export const ExamScoreRecapView: React.FC<ExamScoreRecapViewProps> = ({
     const fetchData = async () => {
       setIsRefreshing(true);
       try {
+        await ensureClusterNodesReady(2000);
         const validSchoolId = school.id ? toValidUUID(school.id) : null;
 
         // 1. Ambil Sesi Ujian HANYA untuk sekolah ini di level database SQL
