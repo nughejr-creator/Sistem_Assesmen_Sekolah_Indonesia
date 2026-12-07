@@ -155,6 +155,8 @@ async function exportNodeTables(
       table,
       (msg) => {
         if (onProgress) {
+          const match = msg.match(/\((\d+)/);
+          const partialCount = match ? Number(match[1]) : 0;
           onProgress({
             percent: Math.min(98, Math.round((state.completedTasks / Math.max(1, state.totalTasks)) * 100)),
             currentStep: `${node.name}: ${msg}`,
@@ -162,7 +164,7 @@ async function exportNodeTables(
             tableName: table,
             completedTasks: state.completedTasks,
             totalTasks: state.totalTasks,
-            rowsCollected: state.rowsCollected + rows.length
+            rowsCollected: state.rowsCollected + partialCount
           });
         }
       },
