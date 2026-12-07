@@ -193,15 +193,61 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
         return;
       }
 
+      // Sanitasi payload agar hanya mengirim 10 kolom resmi Master (tanpa created_at dari Shard)
+      const sanitizedRows = missingInMaster.map((sa: any) => ({
+        id: sa.id,
+        session_id: sa.session_id,
+        student_id: sa.student_id,
+        school_id: sa.school_id,
+        answered_count: sa.answered_count ?? 0,
+        total_questions: sa.total_questions ?? 15,
+        status: sa.status || 'completed',
+        final_score: sa.final_score ?? 0,
+        started_at: sa.started_at || null,
+        submitted_at: sa.submitted_at || new Date().toISOString()
+      }));
+
       const { error: upsertErr } = await supabase
         .from('student_attempts')
-        .upsert(missingInMaster);
+        .upsert(sanitizedRows);
 
       if (upsertErr) {
-        throw new Error(upsertErr.message);
+        // Fallback per baris jika ada konflik unik (student_id, session_id) dengan ID berbeda
+        let syncedCount = 0;
+        let lastErrMsg = upsertErr.message;
+        for (const row of sanitizedRows) {
+          const { error: rowErr } = await supabase.from('student_attempts').upsert(row);
+          if (!rowErr) {
+            syncedCount++;
+          } else {
+            const { data: existingPair } = await supabase
+              .from('student_attempts')
+              .select('id')
+              .eq('student_id', row.student_id)
+              .eq('session_id', row.session_id)
+              .maybeSingle();
+            if (existingPair?.id) {
+              const { id: _ignored, ...updatePayload } = row;
+              const { error: updErr } = await supabase
+                .from('student_attempts')
+                .update(updatePayload)
+                .eq('id', existingPair.id);
+              if (!updErr) syncedCount++;
+              else lastErrMsg = updErr.message;
+            } else {
+              lastErrMsg = rowErr.message;
+            }
+          }
+        }
+        if (syncedCount === 0) {
+          throw new Error(lastErrMsg);
+        }
+        showNotification(`✅ Berhasil merekonsiliasi ${syncedCount} dari ${sanitizedRows.length} nilai ujian ke Master Hub!`);
+        loadData();
+        return;
       }
 
-      showNotification(`✅ Berhasil merekonsiliasi ${missingInMaster.length} nilai ujian dari Klaster ke Master Hub!`);
+      showNotification(`✅ Berhasil merekonsiliasi ${sanitizedRows.length} nilai ujian dari Klaster ke Master Hub!`);
       loadData();
     } catch (err: any) {
       console.error('[ReconcileMaster] Error:', err);
