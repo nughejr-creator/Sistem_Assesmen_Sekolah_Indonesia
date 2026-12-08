@@ -637,6 +637,26 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
     return studentAtts[0];
   }, [sessionAttempts]);
 
+  // Helper tunggal status "Mengerjakan" berbasis sesi (cegah flag is_logged_in dari mapel/hari sebelumnya tampil di sesi jadwal besok)
+  const isStudentWorkingInSession = React.useCallback((student: UserProfile, attempt: StudentAttempt | undefined) => {
+    if (attempt?.status === 'completed') return false;
+    if (attempt?.status === 'working') return true;
+    if (!student.is_logged_in) return false;
+    if (!activeSession || !activeSession.is_active) return false;
+
+    const nowMs = Date.now();
+    const startMs = activeSession.start_time ? new Date(activeSession.start_time).getTime() : 0;
+    const endMs = activeSession.end_time ? new Date(activeSession.end_time).getTime() : Infinity;
+    if (nowMs < startMs || nowMs > endMs) return false;
+
+    // Jika sesi memiliki jadwal mulai, abaikan login lama sebelum sesi ini dibuka
+    if (startMs > 0 && student.updated_at) {
+      const loginUpdateMs = new Date(student.updated_at).getTime();
+      if (!Number.isNaN(loginUpdateMs) && loginUpdateMs < startMs) return false;
+    }
+    return true;
+  }, [activeSession]);
+
   // Siswa terfilter berdasarkan pencarian teks & tab status
   const filteredStudents = React.useMemo(() => {
     return sessionStudents.filter(student => {
@@ -650,7 +670,7 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
 
       const studentAttempt = getStudentAttempt(student.id);
       const isCompleted = studentAttempt?.status === 'completed';
-      const isWorking = (studentAttempt && studentAttempt.status === 'working') || (Boolean(student.is_logged_in) && !isCompleted);
+      const isWorking = isStudentWorkingInSession(student, studentAttempt);
 
       if (statusFilter === 'working' && !isWorking) return false;
       if (statusFilter === 'completed' && !isCompleted) return false;
@@ -658,7 +678,7 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
 
       return true;
     });
-  }, [sessionStudents, getStudentAttempt, searchQuery, statusFilter]);
+  }, [sessionStudents, getStudentAttempt, isStudentWorkingInSession, searchQuery, statusFilter]);
 
   // 1. One-Click Reset Password
   const handleResetPassword = async (studentId: string) => {
@@ -866,7 +886,7 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
   const totalStudents = sessionStudents.length;
   const sedangMengerjakan = sessionStudents.filter(s => {
     const a = getStudentAttempt(s.id);
-    return (a && a.status === 'working') || (Boolean(s.is_logged_in) && (!a || a.status !== 'completed'));
+    return isStudentWorkingInSession(s, a);
   }).length;
   const selesaiSubmit = sessionStudents.filter(s => {
     const a = getStudentAttempt(s.id);
@@ -1381,7 +1401,7 @@ export const StudentLiveMonitoringTable: React.FC<StudentLiveMonitoringTableProp
                 filteredStudents.map((student, idx) => {
                   const attempt = getStudentAttempt(student.id);
                   const isCompleted = attempt?.status === 'completed';
-                  const isWorking = (attempt && attempt.status === 'working') || (Boolean(student.is_logged_in) && !isCompleted);
+                  const isWorking = isStudentWorkingInSession(student, attempt);
                   const totalQ = attempt?.total_questions || activeSession?.package?.total_questions || 11;
                   const answeredQ = isCompleted ? totalQ : (attempt ? attempt.answered_count : 0);
                   const percent = Math.min(100, Math.round((answeredQ / totalQ) * 100));
